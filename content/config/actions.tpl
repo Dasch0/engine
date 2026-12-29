@@ -1,0 +1,10 @@
+# Action template: key ; label ; category ; primary | alt
+toggle_menu       ; Main Menu         ; System ; Escape         |
+camera_forward    ; Camera Forward    ; Camera ; W              | Up
+camera_back       ; Camera Back       ; Camera ; S              | Down
+camera_left       ; Camera Left       ; Camera ; A              | Left
+camera_right      ; Camera Right      ; Camera ; D              | Right
+camera_reset      ; Reset Orbit       ; Camera ; R              |
+terrain_mode      ; Terrain Mode      ; View   ; H              |
+sun_ccw           ; Sun Left          ; View   ; Q              |
+sun_cw            ; Sun Right         ; View   ; E              |

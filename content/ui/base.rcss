@@ -1,0 +1,219 @@
+div, h1, h2 {
+    display: block;
+    box-sizing: border-box;
+}
+
+body {
+    font-family: LatoLatin;
+    font-size: 14dp;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    color: #ffffff;
+}
+
+.overlay {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    background-color: rgba(0, 0, 0, 160);
+}
+
+.panel {
+    width: 680dp;
+    max-height: 85%;
+    overflow-y: auto;
+    padding: 20dp;
+    background-color: #1a1a1a;
+    border: 1dp #555555;
+}
+
+.dock {
+    position: absolute;
+    top: 12dp;
+    left: 12dp;
+    bottom: 12dp;
+    width: 300dp;
+    overflow-y: auto;
+    padding: 12dp;
+    background-color: rgba(20, 20, 20, 220);
+    border: 1dp #555555;
+}
+
+.info {
+    font-family: "Roboto Mono";
+    font-size: 11dp;
+    color: #cccccc;
+    padding: 4dp 0 8dp 0;
+}
+
+.stack {
+    display: flex;
+    flex-direction: column;
+    gap: 8dp;
+}
+
+.list {
+    margin-top: 6dp;
+    gap: 4dp;
+}
+
+.row {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12dp;
+    padding: 6dp 0;
+}
+
+.compact-row {
+    gap: 4dp;
+    padding: 2dp 0;
+}
+
+.group {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6dp;
+}
+
+.group.left {
+    justify-content: flex-start;
+}
+
+button {
+    display: inline-block;
+    box-sizing: border-box;
+    flex-shrink: 0;
+    white-space: nowrap;
+    min-width: 64dp;
+    padding: 6dp 12dp;
+    text-align: center;
+    background-color: #333333;
+    border: 1dp #666666;
+    color: #ffffff;
+    cursor: pointer;
+}
+
+button.compact {
+    min-width: 0dp;
+    padding: 4dp 8dp;
+    font-size: 12dp;
+}
+
+button.flex1 {
+    flex: 1;
+    text-align: left;
+}
+
+.stack > button.list-item {
+    display: block;
+    width: 100%;
+    text-align: left;
+    padding: 5dp 8dp;
+    font-size: 12dp;
+}
+
+.stack > button {
+    display: block;
+    width: 100%;
+}
+
+button:hover {
+    background-color: #444444;
+}
+
+button.active {
+    background-color: #666666;
+    border-color: #ffffff;
+}
+
+h1 {
+    font-size: 20dp;
+    margin: 0 0 12dp 0;
+}
+
+h2 {
+    font-size: 15dp;
+    margin: 14dp 0 6dp 0;
+}
+
+scrollbarvertical {
+    width: 12dp;
+    background-color: #111111;
+}
+
+scrollbarvertical sliderbar {
+    width: 12dp;
+    background-color: #555555;
+}
+
+select {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    height: 28dp;
+    margin-top: 6dp;
+    background-color: #2a2a2a;
+    border: 1dp #666666;
+    color: #ffffff;
+    font-size: 12dp;
+    text-align: left;
+    cursor: pointer;
+}
+
+select selectvalue {
+    display: block;
+    box-sizing: border-box;
+    width: auto;
+    height: 100%;
+    margin-right: 24dp;
+    padding: 5dp 8dp;
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+select selectarrow {
+    display: block;
+    width: 24dp;
+    height: 100%;
+    background-color: #444444;
+    border-left: 1dp #666666;
+}
+
+select:hover selectarrow {
+    background-color: #555555;
+}
+
+select selectbox {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    max-height: 220dp;
+    overflow-y: auto;
+    background-color: #1f1f1f;
+    border: 1dp #777777;
+}
+
+select selectbox option {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 5dp 8dp;
+    color: #ffffff;
+    background-color: #1f1f1f;
+}
+
+select selectbox option:hover {
+    background-color: #3a3a3a;
+}
+
+select selectbox option:checked {
+    background-color: #555555;
+}

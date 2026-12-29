@@ -1,0 +1,141 @@
+<rml>
+<head>
+    <title>Main Menu</title>
+    <link type="text/rcss" href="base.rcss"/>
+</head>
+<body data-model="menu">
+    <div class="overlay" data-if="menu_open">
+        <div class="panel" data-if="screen == 0">
+            <h1>RTS Engine</h1>
+            <div class="stack">
+                <button data-event-click="resume_game()">Resume</button>
+                <button data-event-click="open_editor()">Editor</button>
+                <button data-event-click="open_settings()">Settings</button>
+                <button data-event-click="quit_game()">Quit</button>
+            </div>
+        </div>
+
+        <div class="panel" data-if="screen == 1">
+            <h1>Settings</h1>
+
+            <h2>Graphics</h2>
+            <div class="row">
+                <span>Resolution</span>
+                <div class="group">
+                    <button data-class-active="res_idx == 0" data-event-click="set_resolution(0)">1280x720</button>
+                    <button data-class-active="res_idx == 1" data-event-click="set_resolution(1)">1600x900</button>
+                    <button data-class-active="res_idx == 2" data-event-click="set_resolution(2)">1920x1080</button>
+                    <button data-class-active="res_idx == 3" data-event-click="set_resolution(3)">2560x1440</button>
+                    <button data-class-active="res_idx == 4" data-event-click="set_resolution(4)">3840x2160</button>
+                </div>
+            </div>
+
+            <div class="row">
+                <span>Window Mode</span>
+                <div class="group">
+                    <button data-class-active="window_mode == 0" data-event-click="set_window_mode(0)">Windowed</button>
+                    <button data-class-active="window_mode == 1" data-event-click="set_window_mode(1)">Borderless</button>
+                    <button data-class-active="window_mode == 2" data-event-click="set_window_mode(2)">Fullscreen</button>
+                </div>
+            </div>
+
+            <div class="row">
+                <span>Shadow Quality</span>
+                <div class="group">
+                    <button data-class-active="shadow_q == 0" data-event-click="set_shadows(0)">Off</button>
+                    <button data-class-active="shadow_q == 1" data-event-click="set_shadows(1)">Simple 2K</button>
+                    <button data-class-active="shadow_q == 2" data-event-click="set_shadows(2)">VSM 8K</button>
+                    <button data-class-active="shadow_q == 3" data-event-click="set_shadows(3)">VSM 16K</button>
+                </div>
+            </div>
+
+            <div class="row">
+                <span>Render Detail</span>
+                <div class="group">
+                    <button data-class-active="render_detail == 0" data-event-click="set_detail(0)">Low</button>
+                    <button data-class-active="render_detail == 1" data-event-click="set_detail(1)">Medium</button>
+                    <button data-class-active="render_detail == 2" data-event-click="set_detail(2)">High</button>
+                    <button data-class-active="render_detail == 3" data-event-click="set_detail(3)">Ultra</button>
+                </div>
+            </div>
+
+            <div class="row">
+                <span>Ambient Occlusion</span>
+                <div class="group">
+                    <button data-class-active="ao_enabled" data-event-click="toggle_ao()">{{ ao_enabled ? 'On' : 'Off' }}</button>
+                </div>
+            </div>
+
+            <h2>Controls</h2>
+            <div class="row" data-if="capturing">
+                <span>{{ capture_text }}</span>
+                <div class="group">
+                    <button data-event-click="clear_bind()">Clear</button>
+                    <button data-event-click="cancel_bind()">Cancel</button>
+                </div>
+            </div>
+
+            <div class="row" data-for="b : binds">
+                <span>{{ b.label }}</span>
+                <div class="group">
+                    <button data-class-active="b.cap0" data-event-click="start_bind(b.action_id, 0)">{{ b.cap0 ? '...' : b.primary }}</button>
+                    <button data-class-active="b.cap1" data-event-click="start_bind(b.action_id, 1)">{{ b.cap1 ? '...' : b.alt }}</button>
+                </div>
+            </div>
+
+            <div class="row">
+                <button data-event-click="reset_binds()">Reset Defaults</button>
+                <button data-event-click="open_main()">Back</button>
+            </div>
+        </div>
+
+        <div class="panel" data-if="screen == 2">
+            <h1>Editor Tools</h1>
+            <div class="stack">
+                <button data-event-click="launch_model_viewer()">Model Viewer</button>
+                <button data-event-click="open_main()">Back</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="dock" data-if="!menu_open &amp;&amp; editor_active">
+        <div class="row">
+            <h1>Model Viewer</h1>
+            <button class="compact" data-event-click="exit_editor()">Exit</button>
+        </div>
+
+        <div class="info">{{ mv_info }}</div>
+
+        <h2>Models (or drop .mesh)</h2>
+        <div class="group left">
+            <button class="compact" data-event-click="mv_refresh()">Refresh</button>
+            <button class="compact" data-event-click="mv_reload()">Reload</button>
+        </div>
+        <select data-value="mv_sel_mesh" data-event-change="mv_on_mesh_change">
+            <option data-for="m : mv_meshes" data-value="m.idx">{{ m.name }}</option>
+        </select>
+
+        <h2>Trimsheets</h2>
+        <select data-value="mv_sel_trim" data-event-change="mv_on_trim_change">
+            <option data-for="t : mv_trims" data-value="t.idx">{{ t.name }}</option>
+        </select>
+
+        <h2>View</h2>
+        <div class="group left">
+            <button class="compact" data-class-active="mv_show_sockets" data-event-click="mv_toggle_sockets()">Sockets</button>
+            <button class="compact" data-class-active="mv_show_grid" data-event-click="mv_toggle_grid()">Grid</button>
+            <button class="compact" data-class-active="mv_show_bounds" data-event-click="mv_toggle_bounds()">Bounds</button>
+        </div>
+
+        <h2>Sockets</h2>
+        <select data-value="mv_sel_socket" data-event-change="mv_on_socket_change">
+            <option value="-1">(None)</option>
+            <option data-for="s : mv_sockets" data-value="s.idx">{{ s.name }}</option>
+        </select>
+        <div class="group left list" data-if="mv_sel_socket >= 0">
+            <button class="compact" data-event-click="mv_focus_selected_socket()">Focus</button>
+            <button class="compact" data-class-active="mv_sel_socket_fx" data-event-click="mv_toggle_selected_fx()">{{ mv_sel_socket_fx ? 'FX: On' : 'FX: Off' }}</button>
+        </div>
+    </div>
+</body>
+</rml>
