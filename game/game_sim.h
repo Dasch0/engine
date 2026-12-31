@@ -2,6 +2,9 @@
 
 #include "assets/asset_loader.h"
 #include "core/sim.h"
+#include "deck.h"
+#include "lobby.h"
+#include "lockstep/relay.hpp"
 #include "sim/movement.h"
 
 #include <cstdint>
@@ -12,6 +15,7 @@ namespace game {
 
 inline constexpr uint16_t kCmdAirMove     = 1;
 inline constexpr uint16_t kCmdAirAltitude = 2;
+inline constexpr uint16_t kCmdSpawnUnit   = 3;
 
 struct CmdAirMove {
     uint32_t entity_raw = 0;
@@ -26,8 +30,24 @@ struct CmdAirAltitude {
     uint8_t  pad[3]        = {};
 };
 
+struct CmdSpawnUnit {
+    uint16_t unit_def_id = 0;
+    uint8_t  owner_slot  = 0;
+    uint8_t  pad[5]      = {};
+    double   x           = 0.0;
+    double   z           = 0.0;
+};
+
+struct UnitMetaComp {
+    uint16_t unit_def_id = 0;
+    uint8_t  owner_slot  = 0;
+    uint8_t  pad         = 0;
+};
+
 struct AirUnitView {
     lockstep::Entity  entity        = lockstep::kInvalidEntity;
+    uint16_t          unit_def_id   = 0;
+    uint8_t           owner_slot    = 0;
     double            x             = 0.0;
     double            y             = 0.0;
     double            z             = 0.0;
@@ -47,16 +67,31 @@ struct AirUnitView {
 };
 
 struct GameSimContext {
-    uint32_t                   starter_mesh_id      = 0;
-    uint32_t                   starter_trimsheet_id = 0;
-    const rts::HeightMapAsset* terrain              = nullptr;
-    double                     spawn_x              = 0.0;
-    double                     spawn_z              = 0.0;
-    rts::AirMoverSpec          air_spec             = rts::air_mover_default_helicopter();
-    lockstep::PrototypeId      unit_proto           = lockstep::kInvalidPrototypeId;
+    std::vector<uint32_t>      unit_mesh_ids;
+    uint32_t                   trimsheet_id = 0;
+    const rts::HeightMapAsset* terrain      = nullptr;
+    lockstep::PrototypeId      unit_proto   = lockstep::kInvalidPrototypeId;
 };
 
-bool game_sim_setup(rts::SimSession* sim, GameSimContext* ctx, std::string* err_out = nullptr);
+struct MatchSession {
+    bool                  active       = false;
+    bool                  relay_active = false;
+    MatchLaunchInfo       launch;
+    GameSimContext        ctx;
+    lockstep::RelayServer relay;
+    rts::SimSession       sim;
+};
+
+bool game_match_start(
+    MatchSession* match,
+    const MatchLaunchInfo& launch,
+    const rts::HeightMapAsset* terrain,
+    const std::vector<uint32_t>& unit_mesh_ids,
+    uint32_t trimsheet_id,
+    std::string* err_out = nullptr);
+
+void game_match_step(MatchSession* match, double dt);
+void game_match_shutdown(MatchSession* match);
 
 void game_sim_list_air_units(
     const rts::SimSession* sim,

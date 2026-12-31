@@ -267,6 +267,19 @@ struct UiSocketRow {
     bool        fx_on    = false;
 };
 
+struct UiDeckUnitRow {
+    int         id      = 0;
+    Rml::String label;
+    bool        in_deck = false;
+};
+
+struct UiLobbyPlayerRow {
+    Rml::String name;
+    Rml::String deck_name;
+    bool        ready     = false;
+    bool        is_leader = false;
+};
+
 int find_resolution_preset(uint32_t w, uint32_t h) {
     for (uint32_t i = 0; i < kResolutionPresetCount; ++i) {
         if (kResolutionPresets[i].width == w && kResolutionPresets[i].height == h) return static_cast<int>(i);
@@ -303,6 +316,25 @@ struct UiImpl {
     bool                     mv_show_sockets  = true;
     bool                     mv_show_grid     = true;
     bool                     mv_show_bounds   = false;
+
+    Rml::String                   play_name       = "Player";
+    Rml::String                   play_host_ip    = "127.0.0.1";
+    Rml::String                   play_port       = "27020";
+    Rml::String                   play_status;
+
+    bool                          lobby_is_leader = false;
+    Rml::String                   lobby_status;
+    Rml::Vector<UiItemRow>        lobby_maps;
+    int                           lobby_sel_map   = 0;
+    Rml::String                   lobby_map_label;
+    Rml::Vector<UiItemRow>        lobby_decks;
+    int                           lobby_sel_deck  = 0;
+    bool                          lobby_ready     = false;
+    Rml::Vector<UiLobbyPlayerRow> lobby_players;
+
+    Rml::String                   match_status;
+    Rml::Vector<UiDeckUnitRow>    match_units;
+    int                           match_armed_id  = -1;
 };
 
 bool ui_init(UiSystem* ui, GpuContext* gpu, GraphicsSettings* settings, InputMap* input, const std::string& ui_dir) {
@@ -353,9 +385,25 @@ bool ui_init(UiSystem* ui, GpuContext* gpu, GraphicsSettings* settings, InputMap
     }
     c.RegisterArray<Rml::Vector<UiSocketRow>>();
 
+    if (auto sh = c.RegisterStruct<UiDeckUnitRow>()) {
+        sh.RegisterMember("id",      &UiDeckUnitRow::id);
+        sh.RegisterMember("label",   &UiDeckUnitRow::label);
+        sh.RegisterMember("in_deck", &UiDeckUnitRow::in_deck);
+    }
+    c.RegisterArray<Rml::Vector<UiDeckUnitRow>>();
+
+    if (auto sh = c.RegisterStruct<UiLobbyPlayerRow>()) {
+        sh.RegisterMember("name",      &UiLobbyPlayerRow::name);
+        sh.RegisterMember("deck_name", &UiLobbyPlayerRow::deck_name);
+        sh.RegisterMember("ready",     &UiLobbyPlayerRow::ready);
+        sh.RegisterMember("is_leader", &UiLobbyPlayerRow::is_leader);
+    }
+    c.RegisterArray<Rml::Vector<UiLobbyPlayerRow>>();
+
     c.Bind("menu_open",       &ui->menu_open);
     c.Bind("screen",          &ui->screen);
     c.Bind("editor_active",   &ui->editor_active);
+    c.Bind("in_match",        &ui->in_match);
     c.Bind("res_idx",         &im->res_idx);
     c.Bind("window_mode",     &im->window_mode);
     c.Bind("shadow_q",        &im->shadow_q);
@@ -377,6 +425,25 @@ bool ui_init(UiSystem* ui, GpuContext* gpu, GraphicsSettings* settings, InputMap
     c.Bind("mv_show_grid",     &im->mv_show_grid);
     c.Bind("mv_show_bounds",   &im->mv_show_bounds);
 
+    c.Bind("play_name",        &im->play_name);
+    c.Bind("play_host_ip",     &im->play_host_ip);
+    c.Bind("play_port",        &im->play_port);
+    c.Bind("play_status",      &im->play_status);
+
+    c.Bind("lobby_is_leader",  &im->lobby_is_leader);
+    c.Bind("lobby_status",     &im->lobby_status);
+    c.Bind("lobby_maps",       &im->lobby_maps);
+    c.Bind("lobby_sel_map",    &im->lobby_sel_map);
+    c.Bind("lobby_map_label",  &im->lobby_map_label);
+    c.Bind("lobby_decks",      &im->lobby_decks);
+    c.Bind("lobby_sel_deck",   &im->lobby_sel_deck);
+    c.Bind("lobby_ready",      &im->lobby_ready);
+    c.Bind("lobby_players",    &im->lobby_players);
+
+    c.Bind("match_status",     &im->match_status);
+    c.Bind("match_units",      &im->match_units);
+    c.Bind("match_armed_id",   &im->match_armed_id);
+
     c.BindEventCallback("resume_game", [ui](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
         if (ui->input && ui->input->capturing) input_cancel_capture(ui->input);
         ui->menu_open = false;
@@ -388,6 +455,10 @@ bool ui_init(UiSystem* ui, GpuContext* gpu, GraphicsSettings* settings, InputMap
     });
     c.BindEventCallback("open_editor", [ui](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
         ui->screen = 2;
+        ui_sync(ui);
+    });
+    c.BindEventCallback("open_play", [ui](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        ui->screen = 4;
         ui_sync(ui);
     });
     c.BindEventCallback("open_main", [ui](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
@@ -506,6 +577,40 @@ bool ui_init(UiSystem* ui, GpuContext* gpu, GraphicsSettings* settings, InputMap
     c.BindEventCallback("mv_focus_socket",  [push_ed](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& a) { if (!a.empty()) push_ed(UiEditorCmd::FocusSocket, a[0].Get<int>()); });
     c.BindEventCallback("mv_toggle_fx",     [push_ed](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& a) { if (!a.empty()) push_ed(UiEditorCmd::ToggleSocketFx, a[0].Get<int>()); });
 
+    auto push_m = [ui](UiMatchCmd cmd, int idx = -1, std::string t1 = {}, std::string t2 = {}) {
+        ui->match_actions.push_back({cmd, idx, std::move(t1), std::move(t2)});
+    };
+    c.BindEventCallback("play_host", [ui, push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        if (!ui->impl) return;
+        int port = std::atoi(ui->impl->play_port.c_str());
+        push_m(UiMatchCmd::HostLobby, port > 0 ? port : 27020, ui->impl->play_name);
+    });
+    c.BindEventCallback("play_join", [ui, push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        if (!ui->impl) return;
+        int port = std::atoi(ui->impl->play_port.c_str());
+        push_m(UiMatchCmd::JoinLobby, port > 0 ? port : 27020, ui->impl->play_name, ui->impl->play_host_ip);
+    });
+    c.BindEventCallback("lobby_leave", [push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        push_m(UiMatchCmd::LeaveLobby);
+    });
+    c.BindEventCallback("lobby_on_map_change", [push_m](Rml::DataModelHandle, Rml::Event& ev, const Rml::VariantList&) {
+        int idx = ev.GetParameter<int>("value", -1);
+        if (idx >= 0) push_m(UiMatchCmd::SelectLobbyMap, idx);
+    });
+    c.BindEventCallback("lobby_on_deck_change", [push_m](Rml::DataModelHandle, Rml::Event& ev, const Rml::VariantList&) {
+        int idx = ev.GetParameter<int>("value", -1);
+        if (idx >= 0) push_m(UiMatchCmd::SelectLobbyDeck, idx);
+    });
+    c.BindEventCallback("lobby_toggle_ready", [push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        push_m(UiMatchCmd::ToggleReady);
+    });
+    c.BindEventCallback("match_arm_unit", [push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& a) {
+        if (!a.empty()) push_m(UiMatchCmd::ArmDeployUnit, a[0].Get<int>());
+    });
+    c.BindEventCallback("leave_match", [push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        push_m(UiMatchCmd::LeaveMatch);
+    });
+
     im->model = c.GetModelHandle();
     ui_sync(ui);
 
@@ -619,6 +724,61 @@ void ui_sync_model_viewer(
     if (im->model) im->model.DirtyAllVariables();
 }
 
+void ui_sync_lobby(
+    UiSystem* ui,
+    bool is_leader,
+    const std::string& status,
+    const std::vector<std::string>& maps, int sel_map, const std::string& map_label,
+    const std::vector<std::string>& deck_names, int sel_deck,
+    bool local_ready,
+    const std::vector<UiLobbyPlayerInfo>& players)
+{
+    if (!ui->impl) return;
+    UiImpl* im = ui->impl;
+
+    im->lobby_is_leader = is_leader;
+    im->lobby_status    = status;
+    im->play_status     = status;
+    im->lobby_maps.resize(maps.size());
+    for (size_t i = 0; i < maps.size(); ++i) {
+        im->lobby_maps[i] = {static_cast<int>(i), maps[i], static_cast<int>(i) == sel_map};
+    }
+    im->lobby_sel_map   = sel_map;
+    im->lobby_map_label = map_label;
+
+    im->lobby_decks.resize(deck_names.size());
+    for (size_t i = 0; i < deck_names.size(); ++i) {
+        im->lobby_decks[i] = {static_cast<int>(i), deck_names[i], static_cast<int>(i) == sel_deck};
+    }
+    im->lobby_sel_deck = sel_deck;
+    im->lobby_ready    = local_ready;
+
+    im->lobby_players.resize(players.size());
+    for (size_t i = 0; i < players.size(); ++i) {
+        im->lobby_players[i] = {players[i].name, players[i].deck_name, players[i].ready, players[i].is_leader};
+    }
+    if (im->model) im->model.DirtyAllVariables();
+}
+
+void ui_sync_match(
+    UiSystem* ui,
+    bool in_match,
+    const std::string& status,
+    const std::vector<UiDeckUnitInfo>& deploy_units,
+    int armed_unit_id)
+{
+    if (!ui->impl) return;
+    UiImpl* im     = ui->impl;
+    ui->in_match   = in_match;
+    im->match_status = status;
+    im->match_units.resize(deploy_units.size());
+    for (size_t i = 0; i < deploy_units.size(); ++i) {
+        im->match_units[i] = {deploy_units[i].id, deploy_units[i].label, deploy_units[i].id == armed_unit_id};
+    }
+    im->match_armed_id = armed_unit_id;
+    if (im->model) im->model.DirtyAllVariables();
+}
+
 void ui_update_and_render(UiSystem* ui, uint32_t fb_w, uint32_t fb_h) {
     if (!ui->impl || !ui->impl->ctx) return;
     ui->impl->ctx->Update();
@@ -634,6 +794,11 @@ void ui_set_menu_open(UiSystem* ui, bool open) {
 
 bool ui_is_menu_open(const UiSystem* ui) {
     return ui->menu_open;
+}
+
+void ui_set_screen(UiSystem* ui, int screen) {
+    ui->screen = screen;
+    ui_sync(ui);
 }
 
 bool ui_consume_quit(UiSystem* ui) {
@@ -664,6 +829,12 @@ void ui_consume_editor_actions(UiSystem* ui, std::vector<UiEditorAction>* out) {
     if (!out) return;
     out->swap(ui->editor_actions);
     ui->editor_actions.clear();
+}
+
+void ui_consume_match_actions(UiSystem* ui, std::vector<UiMatchAction>* out) {
+    if (!out) return;
+    out->swap(ui->match_actions);
+    ui->match_actions.clear();
 }
 
 } // namespace rts

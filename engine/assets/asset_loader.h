@@ -82,6 +82,7 @@ uint32_t assets_load_trimsheet(AssetStore* store, GpuContext* gpu, const std::st
 
 std::vector<std::string> assets_list_cooked_meshes(const AssetStore* store);
 std::vector<std::string> assets_list_trimsheets(const AssetStore* store);
+std::vector<std::string> assets_list_maps(const AssetStore* store);
 
 bool assets_load_heightmap(const AssetStore* store, GpuContext* gpu, const std::string& name_or_path, HeightMapAsset* out);
 bool assets_load_heightmap_bc4(const AssetStore* store, GpuContext* gpu, const std::string& name_or_path, HeightBc4Layer* out);

@@ -217,3 +217,33 @@ select selectbox option:hover {
 select selectbox option:checked {
     background-color: #555555;
 }
+
+input.text {
+    display: inline-block;
+    box-sizing: border-box;
+    width: 240dp;
+    height: 28dp;
+    padding: 5dp 8dp;
+    background-color: #2a2a2a;
+    border: 1dp #666666;
+    color: #ffffff;
+    font-size: 13dp;
+    cursor: text;
+}
+
+input.text.short {
+    width: 96dp;
+}
+
+.bar {
+    position: absolute;
+    left: 12dp;
+    bottom: 12dp;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8dp;
+    padding: 8dp 10dp;
+    background-color: rgba(20, 20, 20, 210);
+    border: 1dp #555555;
+}

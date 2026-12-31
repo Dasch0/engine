@@ -3,9 +3,10 @@
 #include "core/config.h"
 #include "core/gpu.h"
 #include "core/input.h"
-#include "core/sim.h"
+#include "deck.h"
 #include "editor/model_viewer.h"
 #include "game_sim.h"
+#include "lobby.h"
 #include "render/renderer.h"
 
 #include <SDL3/SDL.h>
@@ -13,7 +14,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -40,6 +40,61 @@ void sync_model_viewer_ui(rts::UiSystem* ui, const rts::ModelViewer* mv, const r
         mv->trim_dirs, mv->selected_trim_idx, info,
         sock_names, mv->socket_fx_enabled, mv->selected_socket,
         mv->show_sockets, mv->show_grid, mv->show_bounds);
+}
+
+void sync_lobby_ui(
+    rts::UiSystem* ui,
+    const game::LobbySession& lobby,
+    const std::vector<std::string>& maps,
+    const std::vector<game::Deck>& decks,
+    int sel_deck)
+{
+    int sel_map = 0;
+    for (size_t i = 0; i < maps.size(); ++i) {
+        if (maps[i] == lobby.map_name) { sel_map = static_cast<int>(i); break; }
+    }
+    std::vector<std::string> deck_names;
+    deck_names.reserve(decks.size());
+    for (const auto& d : decks) deck_names.push_back(d.name);
+
+    std::vector<rts::UiLobbyPlayerInfo> players;
+    players.reserve(lobby.players.size());
+    for (const auto& p : lobby.players) {
+        players.push_back({p.name, p.deck.name, p.ready, p.is_leader});
+    }
+    rts::ui_sync_lobby(
+        ui,
+        lobby.role == game::LobbyRole::Host,
+        lobby.status_text,
+        maps, sel_map, lobby.map_name,
+        deck_names, sel_deck,
+        lobby.local_ready,
+        players);
+}
+
+void sync_match_ui(
+    rts::UiSystem* ui,
+    const game::MatchSession& match,
+    const game::Deck& active_deck,
+    int armed_unit_id)
+{
+    std::string status;
+    if (match.active) {
+        if (match.launch.players.size() > 1 && !match.sim.world.match_started) {
+            status = "Waiting for peers...";
+        } else if (armed_unit_id >= 0) {
+            const game::UnitDef* def = game::unit_find(static_cast<uint16_t>(armed_unit_id));
+            status = def ? (std::string("Deploy: ") + def->label) : "Deploy";
+        }
+    }
+
+    std::vector<rts::UiDeckUnitInfo> units;
+    for (uint16_t uid : active_deck.unit_ids) {
+        if (const game::UnitDef* def = game::unit_find(uid)) {
+            units.push_back({static_cast<int>(def->id), def->label, false});
+        }
+    }
+    rts::ui_sync_match(ui, match.active, status, units, armed_unit_id);
 }
 
 Diligent::float3 quat_rotate_vec(float qx, float qy, float qz, float qw, Diligent::float3 v) {
@@ -83,27 +138,10 @@ bool is_selected(const std::vector<lockstep::Entity>& sel, lockstep::Entity e) {
 
 } // namespace
 
-int main(int argc, char** argv) {
+int main() {
     using namespace rts;
 
-    std::string content_dir  = RTS_CONTENT_DIR;
-    std::string map_arg;
-    std::string bc4_arg;
-    std::string insets_arg;
-    std::string mesh_arg;
-    std::string trim_arg     = "default";
-    bool        start_editor = false;
-
-    for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--map") == 0 && i + 1 < argc)          map_arg      = argv[++i];
-        else if (std::strcmp(argv[i], "--bc4") == 0 && i + 1 < argc)     bc4_arg      = argv[++i];
-        else if (std::strcmp(argv[i], "--insets") == 0 && i + 1 < argc)  insets_arg   = argv[++i];
-        else if (std::strcmp(argv[i], "--mesh") == 0 && i + 1 < argc)    mesh_arg     = argv[++i];
-        else if (std::strcmp(argv[i], "--trim") == 0 && i + 1 < argc)    trim_arg     = argv[++i];
-        else if (std::strcmp(argv[i], "--content") == 0 && i + 1 < argc) content_dir  = argv[++i];
-        else if (std::strcmp(argv[i], "--editor") == 0)                  start_editor = true;
-    }
-
+    const std::string content_dir   = RTS_CONTENT_DIR;
     const std::string settings_path = content_dir + "/config/settings.cfg";
     const std::string actions_tpl   = content_dir + "/config/actions.tpl";
     const std::string controls_path = content_dir + "/config/controls.cfg";
@@ -136,19 +174,12 @@ int main(int argc, char** argv) {
     AssetStore assets{};
     assets_init(&assets, content_dir);
 
-    HeightMapAsset terrain_map{};
-    bool has_terrain = !map_arg.empty() && assets_load_heightmap(&assets, &gpu, map_arg, &terrain_map);
-    if (has_terrain && !bc4_arg.empty()) {
-        assets_load_heightmap_bc4(&assets, &gpu, bc4_arg, &terrain_map.bc4);
+    uint32_t trim_id = assets_load_trimsheet(&assets, &gpu, "default");
+    std::vector<uint32_t> unit_mesh_ids;
+    for (const auto& u : game::unit_catalog()) {
+        unit_mesh_ids.push_back(assets_create_sphere_mesh(
+            &assets, &gpu, std::string("unit_") + u.key, u.sphere_radius_m));
     }
-    if (has_terrain && !insets_arg.empty()) {
-        assets_load_heightmap_insets(&assets, &gpu, insets_arg, &terrain_map.insets);
-    }
-
-    uint32_t trim_id = assets_load_trimsheet(&assets, &gpu, trim_arg);
-    uint32_t mesh_id = mesh_arg.empty()
-        ? assets_create_sphere_mesh(&assets, &gpu, "placeholder_sphere", 4.5f)
-        : assets_load_mesh(&assets, &gpu, mesh_arg);
 
     Renderer renderer{};
     if (!renderer_init(&renderer, &gpu, &settings, &input, content_dir)) {
@@ -157,65 +188,118 @@ int main(int argc, char** argv) {
         gpu_shutdown(&gpu);
         return 1;
     }
-    if (has_terrain) renderer_set_terrain(&renderer, &terrain_map);
-
-    double spawn_x = 0.0, spawn_z = 0.0;
-    if (has_terrain && !terrain_map.insets.regions.empty()) {
-        const auto& r = terrain_map.insets.regions.back();
-        spawn_x = r.world_min_x_m + r.world_width_m * 0.5;
-        spawn_z = r.world_min_z_m + r.world_depth_m * 0.5;
-    }
-
-    SimSession sim{};
-    game::GameSimContext sim_ctx{};
-    sim_ctx.starter_mesh_id      = mesh_id;
-    sim_ctx.starter_trimsheet_id = trim_id;
-    sim_ctx.terrain              = has_terrain ? &terrain_map : nullptr;
-    sim_ctx.spawn_x              = spawn_x;
-    sim_ctx.spawn_z              = spawn_z;
-
-    std::string sim_err;
-    if (!game::game_sim_setup(&sim, &sim_ctx, &sim_err)) {
-        std::fprintf(stderr, "game_sim_setup failed: %s\n", sim_err.c_str());
-    }
 
     ModelViewer model_viewer{};
     model_viewer.trimsheet_id     = trim_id;
-    model_viewer.loaded_trim_name = trim_arg;
+    model_viewer.loaded_trim_name = "default";
     model_viewer_refresh_lists(&model_viewer, &assets);
-    if (!mesh_arg.empty()) {
-        model_viewer_load_mesh(&model_viewer, &assets, &gpu, mesh_arg);
-    } else if (!model_viewer.mesh_files.empty()) {
+    if (!model_viewer.mesh_files.empty()) {
         model_viewer_load_mesh(&model_viewer, &assets, &gpu, model_viewer.mesh_files[0]);
-    }
-    if (start_editor) {
-        model_viewer.active       = true;
-        renderer.ui.editor_active = true;
-        renderer.ui.menu_open     = false;
     }
     sync_model_viewer_ui(&renderer.ui, &model_viewer, &assets);
 
+    std::vector<std::string> avail_maps = assets_list_maps(&assets);
+    std::vector<game::Deck>  decks{game::deck_default()};
+    int sel_deck = 0;
+
+    game::LobbySession lobby{};
+    game::MatchSession match{};
+    game::Deck         match_deck{};
+    int                armed_deploy_unit = -1;
+    double             lobby_flush_timer = 0.0;
+    bool               prev_match_ready  = false;
+
+    HeightMapAsset terrain_map{};
+    bool           has_terrain = false;
+
     RtsCamera camera{};
+    camera.configure_world(4000.0, 4000.0);
     auto sample_h = [&](double wx, double wz) -> double {
         return has_terrain ? heightmap_sample_m(&terrain_map, wx, wz) : 0.0;
     };
-    double h_min = has_terrain ? terrain_map.header.height_min_m : -10.0;
-    double h_max = has_terrain ? terrain_map.header.height_max_m :  10.0;
-    if (has_terrain) {
-        camera.configure_world(terrain_map.header.world_width_m, terrain_map.header.world_depth_m);
-        camera.snap_to(spawn_x, spawn_z, 420.0, 0.0, 0.0, sample_h);
-    } else {
-        camera.configure_world(4000.0, 4000.0);
-        camera.snap_to(spawn_x, spawn_z, 340.0, 0.0, 0.0, sample_h);
-    }
+    camera.snap_to(0.0, 0.0, 400.0, 0.0, 0.0, sample_h);
 
     std::vector<game::AirUnitView> air_units;
     std::vector<lockstep::Entity>  selected;
-    game::game_sim_list_air_units(&sim, sim_ctx.terrain, &air_units);
-    for (const auto& u : air_units) selected.push_back(u.entity);
+
+    sync_lobby_ui(&renderer.ui, lobby, avail_maps, decks, sel_deck);
+    sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit);
+
+    auto end_match = [&]() {
+        game::game_match_shutdown(&match);
+        if (gpu.ctx) gpu.ctx->WaitForIdle();
+        renderer_set_terrain(&renderer, nullptr);
+        terrain_map       = {};
+        has_terrain       = false;
+        selected.clear();
+        air_units.clear();
+        armed_deploy_unit = -1;
+        prev_match_ready  = false;
+        sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit);
+        ui_set_menu_open(&renderer.ui, true);
+        ui_set_screen(&renderer.ui, 0);
+    };
+
+    auto begin_match = [&](const game::MatchLaunchInfo& info) {
+        game::game_match_shutdown(&match);
+        if (gpu.ctx) gpu.ctx->WaitForIdle();
+        renderer_set_terrain(&renderer, nullptr);
+        terrain_map = {};
+        has_terrain = assets_load_heightmap(&assets, &gpu, info.map_name, &terrain_map);
+        if (!has_terrain) {
+            lobby.status_text = "Failed to load map: " + info.map_name;
+            sync_lobby_ui(&renderer.ui, lobby, avail_maps, decks, sel_deck);
+            return;
+        }
+        renderer_set_terrain(&renderer, &terrain_map);
+
+        double start_x = 0.0, start_z = 0.0;
+        if (!terrain_map.insets.regions.empty()) {
+            const auto& r = terrain_map.insets.regions.back();
+            start_x = r.world_min_x_m + r.world_width_m * 0.5;
+            start_z = r.world_min_z_m + r.world_depth_m * 0.5;
+        }
+        camera.configure_world(terrain_map.header.world_width_m, terrain_map.header.world_depth_m);
+        camera.snap_to(start_x, start_z, 450.0, 0.0, 0.0, sample_h);
+
+        std::string err;
+        if (!game::game_match_start(&match, info, &terrain_map, unit_mesh_ids, trim_id, &err)) {
+            lobby.status_text = "Match start failed: " + err;
+            renderer_set_terrain(&renderer, nullptr);
+            terrain_map = {};
+            has_terrain = false;
+            sync_lobby_ui(&renderer.ui, lobby, avail_maps, decks, sel_deck);
+            return;
+        }
+
+        match_deck = decks[static_cast<size_t>(std::clamp(sel_deck, 0, static_cast<int>(decks.size()) - 1))];
+        for (const auto& p : info.players) {
+            if (p.slot == info.local_slot && !p.deck.unit_ids.empty()) {
+                match_deck = p.deck;
+                break;
+            }
+        }
+
+        selected.clear();
+        air_units.clear();
+        armed_deploy_unit = -1;
+        prev_match_ready  = match.sim.world.match_started;
+
+        // Keep host lobby socket briefly open so remote clients finish receiving kMsgStart
+        if (info.is_host && info.players.size() > 1) {
+            lobby_flush_timer = 0.35;
+        } else {
+            game::lobby_leave(&lobby);
+            lobby_flush_timer = 0.0;
+        }
+
+        ui_set_menu_open(&renderer.ui, false);
+        sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit);
+    };
 
     ExtractedScene              scene{};
     std::vector<UiEditorAction> ed_actions;
+    std::vector<UiMatchAction>  m_actions;
     float    sun_yaw      = 0.65f;
     bool     rmb_down     = false;
     bool     orbiting     = false;
@@ -241,6 +325,9 @@ int main(int argc, char** argv) {
 
         input_begin_frame(&input, now_ms);
 
+        double h_min = has_terrain ? terrain_map.header.height_min_m : -10.0;
+        double h_max = has_terrain ? terrain_map.header.height_max_m :  10.0;
+
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_EVENT_QUIT) {
@@ -256,7 +343,7 @@ int main(int argc, char** argv) {
                 }
                 continue;
             }
-            if (ev.type == SDL_EVENT_DROP_FILE && ev.drop.data) {
+            if (ev.type == SDL_EVENT_DROP_FILE && ev.drop.data && !match.active) {
                 std::string dropped = ev.drop.data;
                 if (std::filesystem::path(dropped).extension() == ".mesh") {
                     model_viewer.active       = true;
@@ -285,58 +372,73 @@ int main(int argc, char** argv) {
             if (ev.type == SDL_EVENT_MOUSE_BUTTON_UP) {
                 if (ev.button.button == SDL_BUTTON_LEFT) {
                     mv_orbiting = false;
-                    if (lmb_down && !model_viewer.active && !ui_block) {
-                        bool shift = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
-                        if (lmb_dragging) {
-                            float x0 = std::min(lmb_start_x, lmb_cur_x);
-                            float x1 = std::max(lmb_start_x, lmb_cur_x);
-                            float y0 = std::min(lmb_start_y, lmb_cur_y);
-                            float y1 = std::max(lmb_start_y, lmb_cur_y);
-                            if (!shift) selected.clear();
-                            for (const auto& u : air_units) {
-                                float sx = 0.0f, sy = 0.0f;
-                                bool hit = false;
-                                if (project_world_to_window(camera, win_w, win_h, u.x, u.y, u.z, &sx, &sy)) {
-                                    if ((sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1) ||
-                                        (sx >= x0 && sx <= x1 && (sy - 16.0f) >= y0 && (sy - 16.0f) <= y1)) {
+                    if (lmb_down && match.active && !model_viewer.active && !ui_block) {
+                        if (armed_deploy_unit >= 0 && !lmb_dragging) {
+                            double hx = 0.0, hy = 0.0, hz = 0.0;
+                            if (camera.raycast_terrain(ev.button.x, ev.button.y, win_w, win_h,
+                                                       h_min, h_max, sample_h, &hx, &hy, &hz)) {
+                                game::CmdSpawnUnit cmd{};
+                                cmd.unit_def_id = static_cast<uint16_t>(armed_deploy_unit);
+                                cmd.owner_slot  = match.launch.local_slot;
+                                cmd.x           = hx;
+                                cmd.z           = hz;
+                                sim_submit_cmd(&match.sim, lockstep::cmd_pack(game::kCmdSpawnUnit, cmd));
+                            }
+                        } else if (armed_deploy_unit < 0) {
+                            bool shift = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
+                            if (lmb_dragging) {
+                                float x0 = std::min(lmb_start_x, lmb_cur_x);
+                                float x1 = std::max(lmb_start_x, lmb_cur_x);
+                                float y0 = std::min(lmb_start_y, lmb_cur_y);
+                                float y1 = std::max(lmb_start_y, lmb_cur_y);
+                                if (!shift) selected.clear();
+                                for (const auto& u : air_units) {
+                                    if (u.owner_slot != match.launch.local_slot) continue;
+                                    float sx = 0.0f, sy = 0.0f;
+                                    bool hit = false;
+                                    if (project_world_to_window(camera, win_w, win_h, u.x, u.y, u.z, &sx, &sy)) {
+                                        if ((sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1) ||
+                                            (sx >= x0 && sx <= x1 && (sy - 16.0f) >= y0 && (sy - 16.0f) <= y1)) {
+                                            hit = true;
+                                        }
+                                    }
+                                    if (!hit && project_world_to_window(camera, win_w, win_h, u.x, u.ground_y, u.z, &sx, &sy) &&
+                                        sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1) {
                                         hit = true;
                                     }
+                                    if (hit && !is_selected(selected, u.entity)) selected.push_back(u.entity);
                                 }
-                                if (!hit && project_world_to_window(camera, win_w, win_h, u.x, u.ground_y, u.z, &sx, &sy) &&
-                                    sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1) {
-                                    hit = true;
+                            } else {
+                                lockstep::Entity best = lockstep::kInvalidEntity;
+                                float best_d2 = 34.0f * 34.0f;
+                                for (const auto& u : air_units) {
+                                    if (u.owner_slot != match.launch.local_slot) continue;
+                                    float sx = 0.0f, sy = 0.0f;
+                                    if (project_world_to_window(camera, win_w, win_h, u.x, u.y, u.z, &sx, &sy)) {
+                                        float dx = sx - ev.button.x, dy = sy - ev.button.y;
+                                        float d2 = dx * dx + dy * dy;
+                                        if (d2 < best_d2) { best_d2 = d2; best = u.entity; }
+                                        float by = (sy - 16.0f) - ev.button.y;
+                                        float bd2 = dx * dx + by * by;
+                                        if (bd2 < best_d2) { best_d2 = bd2; best = u.entity; }
+                                    }
+                                    if (project_world_to_window(camera, win_w, win_h, u.x, u.ground_y, u.z, &sx, &sy)) {
+                                        float dx = sx - ev.button.x, dy = sy - ev.button.y;
+                                        float d2 = dx * dx + dy * dy;
+                                        if (d2 < best_d2) { best_d2 = d2; best = u.entity; }
+                                    }
                                 }
-                                if (hit && !is_selected(selected, u.entity)) selected.push_back(u.entity);
-                            }
-                        } else {
-                            lockstep::Entity best = lockstep::kInvalidEntity;
-                            float best_d2 = 34.0f * 34.0f;
-                            for (const auto& u : air_units) {
-                                float sx = 0.0f, sy = 0.0f;
-                                if (project_world_to_window(camera, win_w, win_h, u.x, u.y, u.z, &sx, &sy)) {
-                                    float dx = sx - ev.button.x, dy = sy - ev.button.y;
-                                    float d2 = dx * dx + dy * dy;
-                                    if (d2 < best_d2) { best_d2 = d2; best = u.entity; }
-                                    float by = (sy - 16.0f) - ev.button.y;
-                                    float bd2 = dx * dx + by * by;
-                                    if (bd2 < best_d2) { best_d2 = bd2; best = u.entity; }
+                                if (best != lockstep::kInvalidEntity) {
+                                    if (shift) {
+                                        auto it = std::find(selected.begin(), selected.end(), best);
+                                        if (it != selected.end()) selected.erase(it);
+                                        else selected.push_back(best);
+                                    } else {
+                                        selected.assign(1, best);
+                                    }
+                                } else if (!shift) {
+                                    selected.clear();
                                 }
-                                if (project_world_to_window(camera, win_w, win_h, u.x, u.ground_y, u.z, &sx, &sy)) {
-                                    float dx = sx - ev.button.x, dy = sy - ev.button.y;
-                                    float d2 = dx * dx + dy * dy;
-                                    if (d2 < best_d2) { best_d2 = d2; best = u.entity; }
-                                }
-                            }
-                            if (best != lockstep::kInvalidEntity) {
-                                if (shift) {
-                                    auto it = std::find(selected.begin(), selected.end(), best);
-                                    if (it != selected.end()) selected.erase(it);
-                                    else selected.push_back(best);
-                                } else {
-                                    selected.assign(1, best);
-                                }
-                            } else if (!shift) {
-                                selected.clear();
                             }
                         }
                     }
@@ -348,24 +450,29 @@ int main(int argc, char** argv) {
                     mv_panning = false;
                 }
                 if (ev.button.button == SDL_BUTTON_RIGHT) {
-                    if (rmb_down && !orbiting && !model_viewer.active && !ui_block && !selected.empty()) {
-                        double hx = 0.0, hy = 0.0, hz = 0.0;
-                        if (camera.raycast_terrain(ev.button.x, ev.button.y, win_w, win_h,
-                                                   h_min, h_max, sample_h, &hx, &hy, &hz)) {
-                            const size_t n = selected.size();
-                            const double spacing = 32.0;
-                            const int cols = std::max(1, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(n)))));
-                            const int rows = static_cast<int>((n + static_cast<size_t>(cols) - 1) / static_cast<size_t>(cols));
-                            for (size_t i = 0; i < n; ++i) {
-                                int col = static_cast<int>(i) % cols;
-                                int row = static_cast<int>(i) / cols;
-                                double ox = (static_cast<double>(col) - 0.5 * static_cast<double>(cols - 1)) * spacing;
-                                double oz = (static_cast<double>(row) - 0.5 * static_cast<double>(rows - 1)) * spacing;
-                                game::CmdAirMove cmd{};
-                                cmd.entity_raw = selected[i].raw;
-                                cmd.target_x   = hx + ox;
-                                cmd.target_z   = hz + oz;
-                                sim_submit_cmd(&sim, lockstep::cmd_pack(game::kCmdAirMove, cmd));
+                    if (rmb_down && !orbiting && match.active && !model_viewer.active && !ui_block) {
+                        if (armed_deploy_unit >= 0) {
+                            armed_deploy_unit = -1;
+                            sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit);
+                        } else if (!selected.empty()) {
+                            double hx = 0.0, hy = 0.0, hz = 0.0;
+                            if (camera.raycast_terrain(ev.button.x, ev.button.y, win_w, win_h,
+                                                       h_min, h_max, sample_h, &hx, &hy, &hz)) {
+                                const size_t n = selected.size();
+                                const double spacing = 32.0;
+                                const int cols = std::max(1, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(n)))));
+                                const int rows = static_cast<int>((n + static_cast<size_t>(cols) - 1) / static_cast<size_t>(cols));
+                                for (size_t i = 0; i < n; ++i) {
+                                    int col = static_cast<int>(i) % cols;
+                                    int row = static_cast<int>(i) / cols;
+                                    double ox = (static_cast<double>(col) - 0.5 * static_cast<double>(cols - 1)) * spacing;
+                                    double oz = (static_cast<double>(row) - 0.5 * static_cast<double>(rows - 1)) * spacing;
+                                    game::CmdAirMove cmd{};
+                                    cmd.entity_raw = selected[i].raw;
+                                    cmd.target_x   = hx + ox;
+                                    cmd.target_z   = hz + oz;
+                                    sim_submit_cmd(&match.sim, lockstep::cmd_pack(game::kCmdAirMove, cmd));
+                                }
                             }
                         }
                     }
@@ -396,6 +503,8 @@ int main(int argc, char** argv) {
                 continue;
             }
 
+            if (!match.active) continue;
+
             if (ev.type == SDL_EVENT_MOUSE_WHEEL) {
                 float mx = 0.0f, my = 0.0f;
                 SDL_GetMouseState(&mx, &my);
@@ -419,7 +528,8 @@ int main(int argc, char** argv) {
                 if (lmb_down) {
                     lmb_cur_x = ev.motion.x;
                     lmb_cur_y = ev.motion.y;
-                    if (!lmb_dragging && std::hypot(lmb_cur_x - lmb_start_x, lmb_cur_y - lmb_start_y) >= 5.0f) {
+                    if (armed_deploy_unit < 0 && !lmb_dragging &&
+                        std::hypot(lmb_cur_x - lmb_start_x, lmb_cur_y - lmb_start_y) >= 5.0f) {
                         lmb_dragging = true;
                     }
                 }
@@ -513,8 +623,100 @@ int main(int argc, char** argv) {
             ed_actions.clear();
         }
 
+        ui_consume_match_actions(&renderer.ui, &m_actions);
+        if (!m_actions.empty()) {
+            for (const auto& a : m_actions) {
+                switch (a.cmd) {
+                    case UiMatchCmd::HostLobby: {
+                        avail_maps = assets_list_maps(&assets);
+                        std::string map0 = avail_maps.empty() ? "" : avail_maps[0];
+                        std::string err;
+                        const game::Deck& d = decks[static_cast<size_t>(std::clamp(sel_deck, 0, static_cast<int>(decks.size()) - 1))];
+                        if (game::lobby_host(&lobby, static_cast<uint16_t>(a.index), a.text, map0, d, &err)) {
+                            ui_set_screen(&renderer.ui, 5);
+                        }
+                        sync_lobby_ui(&renderer.ui, lobby, avail_maps, decks, sel_deck);
+                        break;
+                    }
+                    case UiMatchCmd::JoinLobby: {
+                        std::string err;
+                        const game::Deck& d = decks[static_cast<size_t>(std::clamp(sel_deck, 0, static_cast<int>(decks.size()) - 1))];
+                        if (game::lobby_join(&lobby, a.text2, static_cast<uint16_t>(a.index), a.text, d, &err)) {
+                            ui_set_screen(&renderer.ui, 5);
+                        }
+                        sync_lobby_ui(&renderer.ui, lobby, avail_maps, decks, sel_deck);
+                        break;
+                    }
+                    case UiMatchCmd::LeaveLobby:
+                        game::lobby_leave(&lobby);
+                        ui_set_screen(&renderer.ui, 4);
+                        sync_lobby_ui(&renderer.ui, lobby, avail_maps, decks, sel_deck);
+                        break;
+                    case UiMatchCmd::SelectLobbyMap:
+                        if (a.index >= 0 && static_cast<size_t>(a.index) < avail_maps.size()) {
+                            game::lobby_set_map(&lobby, avail_maps[static_cast<size_t>(a.index)]);
+                            sync_lobby_ui(&renderer.ui, lobby, avail_maps, decks, sel_deck);
+                        }
+                        break;
+                    case UiMatchCmd::SelectLobbyDeck:
+                        if (a.index >= 0 && static_cast<size_t>(a.index) < decks.size()) {
+                            sel_deck = a.index;
+                            game::lobby_set_deck(&lobby, decks[static_cast<size_t>(sel_deck)]);
+                            sync_lobby_ui(&renderer.ui, lobby, avail_maps, decks, sel_deck);
+                        }
+                        break;
+                    case UiMatchCmd::ToggleReady:
+                        game::lobby_toggle_ready(&lobby);
+                        sync_lobby_ui(&renderer.ui, lobby, avail_maps, decks, sel_deck);
+                        break;
+                    case UiMatchCmd::ArmDeployUnit:
+                        armed_deploy_unit = (armed_deploy_unit == a.index) ? -1 : a.index;
+                        sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit);
+                        break;
+                    case UiMatchCmd::LeaveMatch:
+                        end_match();
+                        break;
+                    default:
+                        break;
+                }
+            }
+            m_actions.clear();
+        }
+
+        if (lobby.role != game::LobbyRole::None) {
+            game::lobby_poll(&lobby);
+            if (lobby_flush_timer > 0.0) {
+                lobby_flush_timer -= dt;
+                if (lobby_flush_timer <= 0.0) {
+                    game::lobby_leave(&lobby);
+                    lobby_flush_timer = 0.0;
+                }
+            } else {
+                if (game::lobby_consume_dirty(&lobby)) {
+                    sync_lobby_ui(&renderer.ui, lobby, avail_maps, decks, sel_deck);
+                }
+                game::MatchLaunchInfo launch{};
+                if (game::lobby_consume_launch(&lobby, &launch)) {
+                    begin_match(launch);
+                }
+            }
+        }
+
         if (input_pressed(&input, act_menu)) {
-            ui_set_menu_open(&renderer.ui, !ui_is_menu_open(&renderer.ui));
+            if (match.active && !ui_is_menu_open(&renderer.ui) && armed_deploy_unit >= 0) {
+                armed_deploy_unit = -1;
+                sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit);
+            } else if (match.active || model_viewer.active) {
+                ui_set_menu_open(&renderer.ui, !ui_is_menu_open(&renderer.ui));
+            }
+        }
+
+        if (match.active) {
+            game::game_match_step(&match, dt);
+            if (match.sim.world.match_started != prev_match_ready) {
+                prev_match_ready = match.sim.world.match_started;
+                sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit);
+            }
         }
 
         if (!ui_is_menu_open(&renderer.ui)) {
@@ -523,7 +725,7 @@ int main(int argc, char** argv) {
 
             if (model_viewer.active) {
                 if (input_pressed(&input, act_reset)) model_viewer_frame(&model_viewer, &assets);
-            } else {
+            } else if (match.active) {
                 double fwd   = (input_down(&input, act_fwd)   ? 1.0 : 0.0) - (input_down(&input, act_back) ? 1.0 : 0.0);
                 double right = (input_down(&input, act_right) ? 1.0 : 0.0) - (input_down(&input, act_left) ? 1.0 : 0.0);
                 camera.pan_keys(fwd, right, dt);
@@ -537,7 +739,9 @@ int main(int argc, char** argv) {
                 }
                 if (input_pressed(&input, act_sel_all)) {
                     selected.clear();
-                    for (const auto& u : air_units) selected.push_back(u.entity);
+                    for (const auto& u : air_units) {
+                        if (u.owner_slot == match.launch.local_slot) selected.push_back(u.entity);
+                    }
                 }
                 if (input_pressed(&input, act_alt) && !selected.empty()) {
                     AltitudeMode next_mode = AltitudeMode::Low;
@@ -553,10 +757,9 @@ int main(int argc, char** argv) {
                         game::CmdAirAltitude cmd{};
                         cmd.entity_raw    = e.raw;
                         cmd.altitude_mode = static_cast<uint8_t>(next_mode);
-                        sim_submit_cmd(&sim, lockstep::cmd_pack(game::kCmdAirAltitude, cmd));
+                        sim_submit_cmd(&match.sim, lockstep::cmd_pack(game::kCmdAirAltitude, cmd));
                     }
                 }
-                sim_step(&sim, dt);
             }
         }
 
@@ -573,25 +776,25 @@ int main(int argc, char** argv) {
                 [&](LineBatch* lb) {
                     model_viewer_draw_overlays(&model_viewer, &assets, lb);
                 });
-        } else {
+        } else if (match.active) {
             camera.update(dt, sample_h);
             CameraView cam = camera_view_from_rts(camera, aspect);
-            sim_extract_scene(&sim, camera.eye_x, camera.eye_y, camera.eye_z, &scene);
-            game::game_sim_list_air_units(&sim, sim_ctx.terrain, &air_units);
+            sim_extract_scene(&match.sim, camera.eye_x, camera.eye_y, camera.eye_z, &scene);
+            game::game_sim_list_air_units(&match.sim, match.ctx.terrain, &air_units);
 
             renderer_render_frame(
-                &renderer, &gpu, &assets, settings, cam, scene, light_dir, true,
+                &renderer, &gpu, &assets, settings, cam, scene, light_dir, has_terrain,
                 [&](LineBatch* lb) {
                     for (const auto& u : air_units) {
-                        bool sel  = is_selected(selected, u.entity);
-                        bool high = (u.altitude_mode == AltitudeMode::High);
+                        bool owned = (u.owner_slot == match.launch.local_slot);
+                        bool sel   = owned && is_selected(selected, u.entity);
+                        bool high  = (u.altitude_mode == AltitudeMode::High);
 
-                        Diligent::float4 col_main = high
-                            ? lines_color_hex(sel ? 0xFFD166 : 0x4CC9F0, sel ? 0.95f : 0.75f)
-                            : lines_color_hex(sel ? 0x80FF72 : 0x2EC4B6, sel ? 0.95f : 0.75f);
-                        Diligent::float4 col_tether = high
-                            ? lines_color_hex(sel ? 0xFFD166 : 0x4CC9F0, 0.45f)
-                            : lines_color_hex(sel ? 0x80FF72 : 0x2EC4B6, 0.45f);
+                        uint32_t hex_main = !owned ? 0xEF476F
+                            : high ? (sel ? 0xFFD166 : 0x4CC9F0)
+                                   : (sel ? 0x80FF72 : 0x2EC4B6);
+                        Diligent::float4 col_main   = lines_color_hex(hex_main, sel ? 0.95f : 0.78f);
+                        Diligent::float4 col_tether = lines_color_hex(hex_main, 0.45f);
 
                         Diligent::float3 pos_rel{
                             static_cast<float>(u.x - camera.eye_x),
@@ -633,7 +836,7 @@ int main(int argc, char** argv) {
                                           lines_color_hex(0xFF9F1C, 0.85f), lines_color_hex(0xFF9F1C, 0.35f));
                         }
 
-                        if (u.has_target) {
+                        if (u.has_target && owned) {
                             double ty = sample_h(u.target_x, u.target_z);
                             Diligent::float3 tgt_rel{
                                 static_cast<float>(u.target_x - camera.eye_x),
@@ -674,12 +877,18 @@ int main(int argc, char** argv) {
                                       lines_color_hex(0xFFD166, 0.12f));
                     }
                 });
+        } else {
+            scene.models.clear();
+            scene.volumes.clear();
+            CameraView cam = camera_view_from_rts(camera, aspect);
+            renderer_render_frame(&renderer, &gpu, &assets, settings, cam, scene, light_dir, false);
         }
 
         gpu_present(&gpu);
     }
 
-    sim_shutdown(&sim);
+    game::lobby_leave(&lobby);
+    game::game_match_shutdown(&match);
     renderer_shutdown(&renderer);
     assets_shutdown(&assets);
     gpu_shutdown(&gpu);

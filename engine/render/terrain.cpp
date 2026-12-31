@@ -348,7 +348,12 @@ void terrain_shutdown(TerrainRenderer* t) {
 
 void terrain_set_map(TerrainRenderer* t, const HeightMapAsset* map) {
     t->map = map;
-    if (!map || !map->gpu_tex) return;
+    if (!map || !map->gpu_tex) {
+        t->depth_srb.Release();
+        t->srb_classic.Release();
+        t->srb_vsm.Release();
+        return;
+    }
     build_bounds(&t->bounds, *map);
 
     double world_span = std::max(map->header.world_width_m, map->header.world_depth_m);

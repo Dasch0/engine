@@ -8,8 +8,10 @@
         <div class="panel" data-if="screen == 0">
             <h1>RTS Engine</h1>
             <div class="stack">
-                <button data-event-click="resume_game()">Resume</button>
-                <button data-event-click="open_editor()">Editor</button>
+                <button data-if="in_match" data-event-click="resume_game()">Resume</button>
+                <button data-if="in_match" data-event-click="leave_match()">Leave Match</button>
+                <button data-if="!in_match" data-event-click="open_play()">Play</button>
+                <button data-if="!in_match" data-event-click="open_editor()">Editor</button>
                 <button data-event-click="open_settings()">Settings</button>
                 <button data-event-click="quit_game()">Quit</button>
             </div>
@@ -96,6 +98,73 @@
                 <button data-event-click="open_main()">Back</button>
             </div>
         </div>
+
+        <div class="panel" data-if="screen == 4">
+            <h1>Play</h1>
+            <div class="row">
+                <span>Player Name</span>
+                <input type="text" class="text" data-value="play_name"/>
+            </div>
+
+            <h2>Create Lobby</h2>
+            <div class="row">
+                <span>Port</span>
+                <div class="group">
+                    <input type="text" class="text short" data-value="play_port"/>
+                    <button data-event-click="play_host()">Host Lobby</button>
+                </div>
+            </div>
+
+            <h2>Join Lobby</h2>
+            <div class="row">
+                <span>Host IP</span>
+                <div class="group">
+                    <input type="text" class="text" data-value="play_host_ip"/>
+                    <button data-event-click="play_join()">Join Lobby</button>
+                </div>
+            </div>
+
+            <div class="info" data-if="play_status != ''">{{ play_status }}</div>
+
+            <div class="row">
+                <span/>
+                <button data-event-click="open_main()">Back</button>
+            </div>
+        </div>
+
+        <div class="panel" data-if="screen == 5">
+            <h1>{{ lobby_is_leader ? 'Lobby (Leader)' : 'Lobby' }}</h1>
+            <div class="info">{{ lobby_status }}</div>
+
+            <div class="row">
+                <span>Map</span>
+                <span data-if="!lobby_is_leader">{{ lobby_map_label }}</span>
+            </div>
+            <select data-if="lobby_is_leader" data-value="lobby_sel_map" data-event-change="lobby_on_map_change">
+                <option data-for="m : lobby_maps" data-value="m.idx">{{ m.name }}</option>
+            </select>
+
+            <div class="row">
+                <span>Your Deck</span>
+            </div>
+            <select data-value="lobby_sel_deck" data-event-change="lobby_on_deck_change">
+                <option data-for="d : lobby_decks" data-value="d.idx">{{ d.name }}</option>
+            </select>
+
+            <h2>Players</h2>
+            <div class="row" data-for="p : lobby_players">
+                <span>{{ p.name }}{{ p.is_leader ? ' [Leader]' : '' }}</span>
+                <div class="group">
+                    <span class="info">{{ p.deck_name }}</span>
+                    <span class="info">{{ p.ready ? 'READY' : '...' }}</span>
+                </div>
+            </div>
+
+            <div class="row">
+                <button data-event-click="lobby_leave()">Leave Lobby</button>
+                <button data-class-active="lobby_ready" data-event-click="lobby_toggle_ready()">{{ lobby_ready ? 'Ready' : 'Ready Up' }}</button>
+            </div>
+        </div>
     </div>
 
     <div class="dock" data-if="!menu_open &amp;&amp; editor_active">
@@ -136,6 +205,12 @@
             <button class="compact" data-event-click="mv_focus_selected_socket()">Focus</button>
             <button class="compact" data-class-active="mv_sel_socket_fx" data-event-click="mv_toggle_selected_fx()">{{ mv_sel_socket_fx ? 'FX: On' : 'FX: Off' }}</button>
         </div>
+    </div>
+
+    <div class="bar" data-if="!menu_open &amp;&amp; !editor_active &amp;&amp; in_match">
+        <span class="info" data-if="match_status != ''">{{ match_status }}</span>
+        <button class="compact" data-for="u : match_units" data-class-active="u.in_deck" data-event-click="match_arm_unit(u.id)">{{ u.label }}</button>
+        <button class="compact" data-if="match_armed_id >= 0" data-event-click="match_arm_unit(-1)">Cancel</button>
     </div>
 </body>
 </rml>

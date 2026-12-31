@@ -1,6 +1,5 @@
 ```bash
-git lfs pull
-cmake --preset release
-cmake --build --preset release
-./build/release/rts_game --map moon_imbrium
+cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/release
+./build/release/rts_game
 ```

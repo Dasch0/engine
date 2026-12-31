@@ -6,44 +6,6 @@ namespace game {
 
 namespace {
 
-void on_init_frame(void* user_ctx, lockstep::Frame* frame) {
-    auto* ctx = static_cast<GameSimContext*>(user_ctx);
-    if (!ctx || ctx->unit_proto == lockstep::kInvalidPrototypeId) return;
-
-    struct SpawnDef {
-        double            dx;
-        double            dz;
-        rts::AltitudeMode mode;
-    };
-    const SpawnDef spawns[] = {
-        {  0.0,   0.0, rts::AltitudeMode::High },
-        {-38.0, -26.0, rts::AltitudeMode::High },
-        { 38.0, -26.0, rts::AltitudeMode::Low  },
-    };
-
-    for (const auto& s : spawns) {
-        lockstep::Entity e = lockstep::frame_spawn(frame, ctx->unit_proto);
-        if (e == lockstep::kInvalidEntity) continue;
-
-        double wx  = ctx->spawn_x + s.dx;
-        double wz  = ctx->spawn_z + s.dz;
-        double gnd = ctx->terrain ? rts::heightmap_sample_m(ctx->terrain, wx, wz) : 0.0;
-        double agl = (s.mode == rts::AltitudeMode::High) ? ctx->air_spec.high_agl_m : ctx->air_spec.low_agl_m;
-
-        lockstep::SimTransform xf{};
-        xf.x  = wx;
-        xf.y  = gnd + agl;
-        xf.z  = wz;
-        xf.qw = 1.0f;
-        lockstep::frame_set<lockstep::SimTransform>(frame, e, xf);
-
-        rts::AirMoverComp air{};
-        air.altitude_mode = static_cast<uint8_t>(s.mode);
-        air.alt_blend     = (s.mode == rts::AltitudeMode::High) ? 1.0 : 0.0;
-        lockstep::frame_set<rts::AirMoverComp>(frame, e, air);
-    }
-}
-
 void sys_air_movement(
     void* user_ctx, lockstep::Frame* frame,
     std::span<const lockstep::CmdPacket> tick_cmds, double fixed_dt, bool)
@@ -52,7 +14,35 @@ void sys_air_movement(
     if (!ctx) return;
 
     for (const auto& pkt : tick_cmds) {
-        if (pkt.cmd_type == kCmdAirMove) {
+        if (pkt.cmd_type == kCmdSpawnUnit) {
+            CmdSpawnUnit cmd{};
+            if (!lockstep::cmd_unpack(pkt, &cmd)) continue;
+            const UnitDef* def = unit_find(cmd.unit_def_id);
+            if (!def || ctx->unit_proto == lockstep::kInvalidPrototypeId) continue;
+
+            lockstep::Entity e = lockstep::frame_spawn(frame, ctx->unit_proto);
+            if (e == lockstep::kInvalidEntity) continue;
+
+            double gnd = ctx->terrain ? rts::heightmap_sample_m(ctx->terrain, cmd.x, cmd.z) : 0.0;
+            lockstep::SimTransform xf{};
+            xf.x  = cmd.x;
+            xf.y  = gnd + def->air.high_agl_m;
+            xf.z  = cmd.z;
+            xf.qw = 1.0f;
+            lockstep::frame_set<lockstep::SimTransform>(frame, e, xf);
+
+            uint32_t mesh_id = (def->id < ctx->unit_mesh_ids.size()) ? ctx->unit_mesh_ids[def->id] : 0;
+            lockstep::frame_set<rts::ModelComp>(frame, e, rts::ModelComp{
+                mesh_id, ctx->trimsheet_id, 1.0f, 1.0f, 1.0f, 0
+            });
+
+            rts::AirMoverComp air{};
+            air.altitude_mode = static_cast<uint8_t>(rts::AltitudeMode::High);
+            air.alt_blend     = 1.0;
+            lockstep::frame_set<rts::AirMoverComp>(frame, e, air);
+            lockstep::frame_set<rts::MoveOrderComp>(frame, e, rts::MoveOrderComp{});
+            lockstep::frame_set<UnitMetaComp>(frame, e, UnitMetaComp{def->id, cmd.owner_slot, 0});
+        } else if (pkt.cmd_type == kCmdAirMove) {
             CmdAirMove cmd{};
             if (!lockstep::cmd_unpack(pkt, &cmd)) continue;
             lockstep::Entity e{cmd.entity_raw};
@@ -73,7 +63,15 @@ void sys_air_movement(
         }
     }
 
-    rts::air_mover_step_frame(frame, ctx->air_spec, ctx->terrain, fixed_dt);
+    lockstep::frame_each<lockstep::SimTransform, rts::AirMoverComp, UnitMetaComp>(
+        frame, [&](lockstep::Entity e, lockstep::SimTransform& xf,
+                   rts::AirMoverComp& air, UnitMetaComp& meta)
+        {
+            const UnitDef* def = unit_find(meta.unit_def_id);
+            const rts::AirMoverSpec spec = def ? def->air : rts::air_mover_default_helicopter();
+            auto* ord = lockstep::frame_get<rts::MoveOrderComp>(frame, e);
+            rts::air_mover_step_unit(&xf, &air, ord, spec, ctx->terrain, fixed_dt);
+        });
 }
 
 void interp_quat(const lockstep::SimTransform* p, const lockstep::SimTransform& c, float t,
@@ -94,27 +92,85 @@ void interp_quat(const lockstep::SimTransform* p, const lockstep::SimTransform& 
 
 } // namespace
 
-bool game_sim_setup(rts::SimSession* sim, GameSimContext* ctx, std::string* err_out) {
-    lockstep::WorldConfig cfg{};
-    cfg.mode                = lockstep::SessionMode::Offline;
-    cfg.hooks.user_ctx      = ctx;
-    cfg.hooks.on_init_frame = on_init_frame;
+bool game_match_start(
+    MatchSession* match,
+    const MatchLaunchInfo& launch,
+    const rts::HeightMapAsset* terrain,
+    const std::vector<uint32_t>& unit_mesh_ids,
+    uint32_t trimsheet_id,
+    std::string* err_out)
+{
+    game_match_shutdown(match);
 
-    if (!rts::sim_init(sim, cfg, err_out)) return false;
+    match->launch           = launch;
+    match->ctx              = {};
+    match->ctx.unit_mesh_ids = unit_mesh_ids;
+    match->ctx.trimsheet_id  = trimsheet_id;
+    match->ctx.terrain       = terrain;
 
-    lockstep::world_register_component<rts::AirMoverComp>(&sim->world, "AirMoverComp");
-    lockstep::world_register_component<rts::MoveOrderComp>(&sim->world, "MoveOrderComp");
-    lockstep::world_add_system(&sim->world, "air_movement", sys_air_movement, ctx);
+    const bool online = launch.players.size() > 1;
+    if (online && launch.is_host) {
+        lockstep::RelayConfig rcfg{};
+        rcfg.sim.initial_seed       = launch.match_seed;
+        rcfg.net.listen_port        = launch.match_port;
+        rcfg.net.allow_without_auth = 2;
+        rcfg.expected_players       = static_cast<uint8_t>(launch.players.size());
+        rcfg.auto_start             = true;
+        if (!lockstep::relay_init(&match->relay, rcfg, err_out)) {
+            return false;
+        }
+        match->relay_active = true;
+    }
 
-    ctx->unit_proto = lockstep::world_begin_prototype(&sim->world, "air_unit");
-    lockstep::world_prototype_set(&sim->world, ctx->unit_proto, lockstep::SimTransform{});
-    lockstep::world_prototype_set(&sim->world, ctx->unit_proto, rts::ModelComp{
-        ctx->starter_mesh_id, ctx->starter_trimsheet_id, 1.0f, 1.0f, 1.0f, 0
-    });
-    lockstep::world_prototype_set(&sim->world, ctx->unit_proto, rts::AirMoverComp{});
-    lockstep::world_prototype_set(&sim->world, ctx->unit_proto, rts::MoveOrderComp{});
+    lockstep::WorldConfig wcfg{};
+    wcfg.sim.initial_seed       = launch.match_seed;
+    wcfg.mode                   = online ? lockstep::SessionMode::Online : lockstep::SessionMode::Offline;
+    wcfg.net.server_address     = online ? match->launch.host_ip.c_str() : nullptr;
+    wcfg.net.server_port        = online ? launch.match_port : 0;
+    wcfg.net.allow_without_auth = 2;
+    wcfg.hooks.user_ctx         = &match->ctx;
 
-    return rts::sim_start(sim);
+    if (!rts::sim_init(&match->sim, wcfg, err_out)) {
+        game_match_shutdown(match);
+        return false;
+    }
+
+    lockstep::world_register_component<rts::AirMoverComp>(&match->sim.world, "AirMoverComp");
+    lockstep::world_register_component<rts::MoveOrderComp>(&match->sim.world, "MoveOrderComp");
+    lockstep::world_register_component<UnitMetaComp>(&match->sim.world, "UnitMetaComp");
+    lockstep::world_add_system(&match->sim.world, "air_movement", sys_air_movement, &match->ctx);
+
+    match->ctx.unit_proto = lockstep::world_begin_prototype(&match->sim.world, "air_unit");
+    lockstep::world_prototype_set(&match->sim.world, match->ctx.unit_proto, lockstep::SimTransform{});
+    lockstep::world_prototype_set(&match->sim.world, match->ctx.unit_proto, rts::ModelComp{});
+    lockstep::world_prototype_set(&match->sim.world, match->ctx.unit_proto, rts::AirMoverComp{});
+    lockstep::world_prototype_set(&match->sim.world, match->ctx.unit_proto, rts::MoveOrderComp{});
+    lockstep::world_prototype_set(&match->sim.world, match->ctx.unit_proto, UnitMetaComp{});
+
+    if (!rts::sim_start(&match->sim)) {
+        if (err_out) *err_out = "sim_start failed";
+        game_match_shutdown(match);
+        return false;
+    }
+
+    match->active = true;
+    return true;
+}
+
+void game_match_step(MatchSession* match, double dt) {
+    if (!match || !match->active) return;
+    if (match->relay_active) lockstep::relay_poll(&match->relay);
+    rts::sim_step(&match->sim, dt);
+}
+
+void game_match_shutdown(MatchSession* match) {
+    if (!match) return;
+    rts::sim_shutdown(&match->sim);
+    if (match->relay_active) {
+        lockstep::relay_shutdown(&match->relay);
+        match->relay_active = false;
+    }
+    match->active = false;
 }
 
 void game_sim_list_air_units(
@@ -133,16 +189,18 @@ void game_sim_list_air_units(
     const double alpha  = lockstep::world_render_alpha(&sim->world);
     const float  alphaf = static_cast<float>(alpha);
 
-    lockstep::frame_each_const<lockstep::SimTransform, rts::AirMoverComp, rts::MoveOrderComp>(
+    lockstep::frame_each_const<lockstep::SimTransform, rts::AirMoverComp, rts::MoveOrderComp, UnitMetaComp>(
         cur, [&](lockstep::Entity e, const lockstep::SimTransform& xf,
-                 const rts::AirMoverComp& air, const rts::MoveOrderComp& ord)
+                 const rts::AirMoverComp& air, const rts::MoveOrderComp& ord, const UnitMetaComp& meta)
         {
             const lockstep::SimTransform* p = prev
                 ? lockstep::frame_get_const<lockstep::SimTransform>(prev, e)
                 : nullptr;
 
             AirUnitView v{};
-            v.entity = e;
+            v.entity      = e;
+            v.unit_def_id = meta.unit_def_id;
+            v.owner_slot  = meta.owner_slot;
             v.x = p ? (p->x + (xf.x - p->x) * alpha) : xf.x;
             v.y = p ? (p->y + (xf.y - p->y) * alpha) : xf.y;
             v.z = p ? (p->z + (xf.z - p->z) * alpha) : xf.z;

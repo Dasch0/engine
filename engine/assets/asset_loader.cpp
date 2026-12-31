@@ -429,6 +429,22 @@ std::vector<std::string> assets_list_trimsheets(const AssetStore* store) {
     return out;
 }
 
+std::vector<std::string> assets_list_maps(const AssetStore* store) {
+    namespace fs = std::filesystem;
+    std::vector<std::string> out;
+    if (!store) return out;
+    fs::path dir = fs::path(store->content_root) / "maps" / "cooked";
+    if (!fs::is_directory(dir)) return out;
+    for (const auto& entry : fs::directory_iterator(dir)) {
+        if (!entry.is_regular_file()) continue;
+        if (entry.path().extension() == ".hmap") {
+            out.push_back(entry.path().stem().string());
+        }
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 bool assets_load_heightmap(const AssetStore* store, GpuContext* gpu, const std::string& name_or_path, HeightMapAsset* out) {
     if (!store || !gpu || !out) return false;
     std::string full = resolve_path(store->content_root, "maps/cooked", name_or_path, ".hmap");
