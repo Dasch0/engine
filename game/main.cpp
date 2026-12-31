@@ -42,6 +42,45 @@ void sync_model_viewer_ui(rts::UiSystem* ui, const rts::ModelViewer* mv, const r
         mv->show_sockets, mv->show_grid, mv->show_bounds);
 }
 
+Diligent::float3 quat_rotate_vec(float qx, float qy, float qz, float qw, Diligent::float3 v) {
+    Diligent::float3 u{qx, qy, qz};
+    return 2.0f * Diligent::dot(u, v) * u
+         + (qw * qw - Diligent::dot(u, u)) * v
+         + 2.0f * qw * Diligent::cross(u, v);
+}
+
+bool project_world_to_window(
+    const rts::RtsCamera& cam,
+    int win_w, int win_h,
+    double wx, double wy, double wz,
+    float* out_x, float* out_y)
+{
+    float aspect = static_cast<float>(win_w) / static_cast<float>(std::max(1, win_h));
+    Diligent::float4x4 vp_rel;
+    cam.build_matrices(aspect, nullptr, nullptr, &vp_rel);
+
+    Diligent::float4 p{
+        static_cast<float>(wx - cam.eye_x),
+        static_cast<float>(wy - cam.eye_y),
+        static_cast<float>(wz - cam.eye_z),
+        1.0f
+    };
+    Diligent::float4 clip = p * vp_rel;
+    if (clip.w <= 1e-4f) return false;
+    float inv_w = 1.0f / clip.w;
+    float ndc_x = clip.x * inv_w;
+    float ndc_y = clip.y * inv_w;
+    float ndc_z = clip.z * inv_w;
+    if (ndc_z < 0.0f || ndc_z > 1.0f) return false;
+    *out_x = (ndc_x * 0.5f + 0.5f) * static_cast<float>(win_w);
+    *out_y = (0.5f - ndc_y * 0.5f) * static_cast<float>(win_h);
+    return true;
+}
+
+bool is_selected(const std::vector<lockstep::Entity>& sel, lockstep::Entity e) {
+    return std::find(sel.begin(), sel.end(), e) != sel.end();
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -76,15 +115,17 @@ int main(int argc, char** argv) {
     input_load_template(&input, actions_tpl);
     input_load_bindings(&input, controls_path);
 
-    const ActionId act_menu   = input_find_action(&input, "toggle_menu");
-    const ActionId act_fwd    = input_find_action(&input, "camera_forward");
-    const ActionId act_back   = input_find_action(&input, "camera_back");
-    const ActionId act_left   = input_find_action(&input, "camera_left");
-    const ActionId act_right  = input_find_action(&input, "camera_right");
-    const ActionId act_reset  = input_find_action(&input, "camera_reset");
-    const ActionId act_tmode  = input_find_action(&input, "terrain_mode");
-    const ActionId act_sun_l  = input_find_action(&input, "sun_ccw");
-    const ActionId act_sun_r  = input_find_action(&input, "sun_cw");
+    const ActionId act_menu    = input_find_action(&input, "toggle_menu");
+    const ActionId act_fwd     = input_find_action(&input, "camera_forward");
+    const ActionId act_back    = input_find_action(&input, "camera_back");
+    const ActionId act_left    = input_find_action(&input, "camera_left");
+    const ActionId act_right   = input_find_action(&input, "camera_right");
+    const ActionId act_reset   = input_find_action(&input, "camera_reset");
+    const ActionId act_tmode   = input_find_action(&input, "terrain_mode");
+    const ActionId act_sun_l   = input_find_action(&input, "sun_ccw");
+    const ActionId act_sun_r   = input_find_action(&input, "sun_cw");
+    const ActionId act_alt     = input_find_action(&input, "toggle_altitude");
+    const ActionId act_sel_all = input_find_action(&input, "select_all");
 
     GpuContext gpu{};
     if (!gpu_init(&gpu, "RTS Engine", settings, RTS_SHADERS_DIR)) {
@@ -105,7 +146,9 @@ int main(int argc, char** argv) {
     }
 
     uint32_t trim_id = assets_load_trimsheet(&assets, &gpu, trim_arg);
-    uint32_t mesh_id = mesh_arg.empty() ? 0 : assets_load_mesh(&assets, &gpu, mesh_arg);
+    uint32_t mesh_id = mesh_arg.empty()
+        ? assets_create_sphere_mesh(&assets, &gpu, "placeholder_sphere", 4.5f)
+        : assets_load_mesh(&assets, &gpu, mesh_arg);
 
     Renderer renderer{};
     if (!renderer_init(&renderer, &gpu, &settings, &input, content_dir)) {
@@ -116,11 +159,20 @@ int main(int argc, char** argv) {
     }
     if (has_terrain) renderer_set_terrain(&renderer, &terrain_map);
 
+    double spawn_x = 0.0, spawn_z = 0.0;
+    if (has_terrain && !terrain_map.insets.regions.empty()) {
+        const auto& r = terrain_map.insets.regions.back();
+        spawn_x = r.world_min_x_m + r.world_width_m * 0.5;
+        spawn_z = r.world_min_z_m + r.world_depth_m * 0.5;
+    }
+
     SimSession sim{};
     game::GameSimContext sim_ctx{};
     sim_ctx.starter_mesh_id      = mesh_id;
     sim_ctx.starter_trimsheet_id = trim_id;
     sim_ctx.terrain              = has_terrain ? &terrain_map : nullptr;
+    sim_ctx.spawn_x              = spawn_x;
+    sim_ctx.spawn_z              = spawn_z;
 
     std::string sim_err;
     if (!game::game_sim_setup(&sim, &sim_ctx, &sim_err)) {
@@ -151,28 +203,34 @@ int main(int argc, char** argv) {
     double h_max = has_terrain ? terrain_map.header.height_max_m :  10.0;
     if (has_terrain) {
         camera.configure_world(terrain_map.header.world_width_m, terrain_map.header.world_depth_m);
-        double tx = 0.0, tz = 0.0;
-        double dist = std::min(terrain_map.header.world_width_m * 0.12, 45000.0);
-        if (!terrain_map.insets.regions.empty()) {
-            const auto& r = terrain_map.insets.regions.back();
-            tx = r.world_min_x_m + r.world_width_m * 0.5;
-            tz = r.world_min_z_m + r.world_depth_m * 0.5;
-            dist = std::max(r.world_width_m * 1.6, 2500.0);
-        }
-        camera.snap_to(tx, tz, dist, 0.0, 0.0, sample_h);
+        camera.snap_to(spawn_x, spawn_z, 420.0, 0.0, 0.0, sample_h);
     } else {
         camera.configure_world(4000.0, 4000.0);
-        camera.snap_to(0.0, 0.0, 220.0, 0.0, 0.0, sample_h);
+        camera.snap_to(spawn_x, spawn_z, 340.0, 0.0, 0.0, sample_h);
     }
+
+    std::vector<game::AirUnitView> air_units;
+    std::vector<lockstep::Entity>  selected;
+    game::game_sim_list_air_units(&sim, sim_ctx.terrain, &air_units);
+    for (const auto& u : air_units) selected.push_back(u.entity);
 
     ExtractedScene              scene{};
     std::vector<UiEditorAction> ed_actions;
-    float    sun_yaw     = 0.65f;
-    bool     orbiting    = false;
-    bool     mv_orbiting = false;
-    bool     mv_panning  = false;
-    bool     running     = true;
-    uint64_t prev_ns     = SDL_GetTicksNS();
+    float    sun_yaw      = 0.65f;
+    bool     rmb_down     = false;
+    bool     orbiting     = false;
+    float    rmb_start_x  = 0.0f;
+    float    rmb_start_y  = 0.0f;
+    bool     lmb_down     = false;
+    bool     lmb_dragging = false;
+    float    lmb_start_x  = 0.0f;
+    float    lmb_start_y  = 0.0f;
+    float    lmb_cur_x    = 0.0f;
+    float    lmb_cur_y    = 0.0f;
+    bool     mv_orbiting  = false;
+    bool     mv_panning   = false;
+    bool     running      = true;
+    uint64_t prev_ns      = SDL_GetTicksNS();
 
     while (running) {
         uint64_t now_ns = SDL_GetTicksNS();
@@ -221,10 +279,100 @@ int main(int argc, char** argv) {
             bool ui_block = ui_wants_mouse(&renderer.ui);
             input_process_event(&input, ev, now_ms, !ui_block);
 
+            int win_w = 1, win_h = 1;
+            SDL_GetWindowSize(gpu.window, &win_w, &win_h);
+
             if (ev.type == SDL_EVENT_MOUSE_BUTTON_UP) {
-                if (ev.button.button == SDL_BUTTON_LEFT)   mv_orbiting = false;
-                if (ev.button.button == SDL_BUTTON_MIDDLE) { camera.end_grab(); mv_panning = false; }
-                if (ev.button.button == SDL_BUTTON_RIGHT)  { orbiting = false; mv_orbiting = false; }
+                if (ev.button.button == SDL_BUTTON_LEFT) {
+                    mv_orbiting = false;
+                    if (lmb_down && !model_viewer.active && !ui_block) {
+                        bool shift = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
+                        if (lmb_dragging) {
+                            float x0 = std::min(lmb_start_x, lmb_cur_x);
+                            float x1 = std::max(lmb_start_x, lmb_cur_x);
+                            float y0 = std::min(lmb_start_y, lmb_cur_y);
+                            float y1 = std::max(lmb_start_y, lmb_cur_y);
+                            if (!shift) selected.clear();
+                            for (const auto& u : air_units) {
+                                float sx = 0.0f, sy = 0.0f;
+                                bool hit = false;
+                                if (project_world_to_window(camera, win_w, win_h, u.x, u.y, u.z, &sx, &sy)) {
+                                    if ((sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1) ||
+                                        (sx >= x0 && sx <= x1 && (sy - 16.0f) >= y0 && (sy - 16.0f) <= y1)) {
+                                        hit = true;
+                                    }
+                                }
+                                if (!hit && project_world_to_window(camera, win_w, win_h, u.x, u.ground_y, u.z, &sx, &sy) &&
+                                    sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1) {
+                                    hit = true;
+                                }
+                                if (hit && !is_selected(selected, u.entity)) selected.push_back(u.entity);
+                            }
+                        } else {
+                            lockstep::Entity best = lockstep::kInvalidEntity;
+                            float best_d2 = 34.0f * 34.0f;
+                            for (const auto& u : air_units) {
+                                float sx = 0.0f, sy = 0.0f;
+                                if (project_world_to_window(camera, win_w, win_h, u.x, u.y, u.z, &sx, &sy)) {
+                                    float dx = sx - ev.button.x, dy = sy - ev.button.y;
+                                    float d2 = dx * dx + dy * dy;
+                                    if (d2 < best_d2) { best_d2 = d2; best = u.entity; }
+                                    float by = (sy - 16.0f) - ev.button.y;
+                                    float bd2 = dx * dx + by * by;
+                                    if (bd2 < best_d2) { best_d2 = bd2; best = u.entity; }
+                                }
+                                if (project_world_to_window(camera, win_w, win_h, u.x, u.ground_y, u.z, &sx, &sy)) {
+                                    float dx = sx - ev.button.x, dy = sy - ev.button.y;
+                                    float d2 = dx * dx + dy * dy;
+                                    if (d2 < best_d2) { best_d2 = d2; best = u.entity; }
+                                }
+                            }
+                            if (best != lockstep::kInvalidEntity) {
+                                if (shift) {
+                                    auto it = std::find(selected.begin(), selected.end(), best);
+                                    if (it != selected.end()) selected.erase(it);
+                                    else selected.push_back(best);
+                                } else {
+                                    selected.assign(1, best);
+                                }
+                            } else if (!shift) {
+                                selected.clear();
+                            }
+                        }
+                    }
+                    lmb_down     = false;
+                    lmb_dragging = false;
+                }
+                if (ev.button.button == SDL_BUTTON_MIDDLE) {
+                    camera.end_grab();
+                    mv_panning = false;
+                }
+                if (ev.button.button == SDL_BUTTON_RIGHT) {
+                    if (rmb_down && !orbiting && !model_viewer.active && !ui_block && !selected.empty()) {
+                        double hx = 0.0, hy = 0.0, hz = 0.0;
+                        if (camera.raycast_terrain(ev.button.x, ev.button.y, win_w, win_h,
+                                                   h_min, h_max, sample_h, &hx, &hy, &hz)) {
+                            const size_t n = selected.size();
+                            const double spacing = 32.0;
+                            const int cols = std::max(1, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(n)))));
+                            const int rows = static_cast<int>((n + static_cast<size_t>(cols) - 1) / static_cast<size_t>(cols));
+                            for (size_t i = 0; i < n; ++i) {
+                                int col = static_cast<int>(i) % cols;
+                                int row = static_cast<int>(i) / cols;
+                                double ox = (static_cast<double>(col) - 0.5 * static_cast<double>(cols - 1)) * spacing;
+                                double oz = (static_cast<double>(row) - 0.5 * static_cast<double>(rows - 1)) * spacing;
+                                game::CmdAirMove cmd{};
+                                cmd.entity_raw = selected[i].raw;
+                                cmd.target_x   = hx + ox;
+                                cmd.target_z   = hz + oz;
+                                sim_submit_cmd(&sim, lockstep::cmd_pack(game::kCmdAirMove, cmd));
+                            }
+                        }
+                    }
+                    rmb_down    = false;
+                    orbiting    = false;
+                    mv_orbiting = false;
+                }
             }
 
             if (ui_block) continue;
@@ -248,22 +396,39 @@ int main(int argc, char** argv) {
                 continue;
             }
 
-            int win_w = 1, win_h = 1;
-            SDL_GetWindowSize(gpu.window, &win_w, &win_h);
-
             if (ev.type == SDL_EVENT_MOUSE_WHEEL) {
                 float mx = 0.0f, my = 0.0f;
                 SDL_GetMouseState(&mx, &my);
                 camera.zoom_at_cursor(ev.wheel.y, mx, my, win_w, win_h, h_min, h_max, sample_h);
             } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
-                if (ev.button.button == SDL_BUTTON_MIDDLE) {
+                if (ev.button.button == SDL_BUTTON_LEFT) {
+                    lmb_down     = true;
+                    lmb_dragging = false;
+                    lmb_start_x  = lmb_cur_x = ev.button.x;
+                    lmb_start_y  = lmb_cur_y = ev.button.y;
+                } else if (ev.button.button == SDL_BUTTON_MIDDLE) {
                     camera.begin_grab(ev.button.x, ev.button.y, win_w, win_h, h_min, h_max, sample_h);
                 } else if (ev.button.button == SDL_BUTTON_RIGHT) {
-                    orbiting = true;
+                    rmb_down    = true;
+                    orbiting    = false;
+                    rmb_start_x = ev.button.x;
+                    rmb_start_y = ev.button.y;
                 }
             } else if (ev.type == SDL_EVENT_MOUSE_MOTION) {
                 if (camera.grabbing) camera.update_grab(ev.motion.x, ev.motion.y, win_w, win_h);
-                if (orbiting)        camera.orbit_delta(ev.motion.xrel, ev.motion.yrel);
+                if (lmb_down) {
+                    lmb_cur_x = ev.motion.x;
+                    lmb_cur_y = ev.motion.y;
+                    if (!lmb_dragging && std::hypot(lmb_cur_x - lmb_start_x, lmb_cur_y - lmb_start_y) >= 5.0f) {
+                        lmb_dragging = true;
+                    }
+                }
+                if (rmb_down) {
+                    if (!orbiting && std::hypot(ev.motion.x - rmb_start_x, ev.motion.y - rmb_start_y) >= 5.0f) {
+                        orbiting = true;
+                    }
+                    if (orbiting) camera.orbit_delta(ev.motion.xrel, ev.motion.yrel);
+                }
             }
         }
 
@@ -370,6 +535,27 @@ int main(int argc, char** argv) {
                         : TerrainShadeMode::ClayPbr;
                     settings_save(settings_path, settings);
                 }
+                if (input_pressed(&input, act_sel_all)) {
+                    selected.clear();
+                    for (const auto& u : air_units) selected.push_back(u.entity);
+                }
+                if (input_pressed(&input, act_alt) && !selected.empty()) {
+                    AltitudeMode next_mode = AltitudeMode::Low;
+                    for (const auto& u : air_units) {
+                        if (u.entity == selected[0]) {
+                            next_mode = (u.altitude_mode == AltitudeMode::High)
+                                ? AltitudeMode::Low
+                                : AltitudeMode::High;
+                            break;
+                        }
+                    }
+                    for (lockstep::Entity e : selected) {
+                        game::CmdAirAltitude cmd{};
+                        cmd.entity_raw    = e.raw;
+                        cmd.altitude_mode = static_cast<uint8_t>(next_mode);
+                        sim_submit_cmd(&sim, lockstep::cmd_pack(game::kCmdAirAltitude, cmd));
+                    }
+                }
                 sim_step(&sim, dt);
             }
         }
@@ -391,14 +577,101 @@ int main(int argc, char** argv) {
             camera.update(dt, sample_h);
             CameraView cam = camera_view_from_rts(camera, aspect);
             sim_extract_scene(&sim, camera.eye_x, camera.eye_y, camera.eye_z, &scene);
+            game::game_sim_list_air_units(&sim, sim_ctx.terrain, &air_units);
+
             renderer_render_frame(
                 &renderer, &gpu, &assets, settings, cam, scene, light_dir, true,
                 [&](LineBatch* lb) {
-                    for (const auto& inst : scene.models) {
-                        lines_ring_3d(
-                            lb, inst.pos_rel, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f},
-                            16.0f, 1.5f,
-                            lines_color_hex(0x4CC9F0, 0.85f), lines_color_hex(0x4CC9F0, 0.85f));
+                    for (const auto& u : air_units) {
+                        bool sel  = is_selected(selected, u.entity);
+                        bool high = (u.altitude_mode == AltitudeMode::High);
+
+                        Diligent::float4 col_main = high
+                            ? lines_color_hex(sel ? 0xFFD166 : 0x4CC9F0, sel ? 0.95f : 0.75f)
+                            : lines_color_hex(sel ? 0x80FF72 : 0x2EC4B6, sel ? 0.95f : 0.75f);
+                        Diligent::float4 col_tether = high
+                            ? lines_color_hex(sel ? 0xFFD166 : 0x4CC9F0, 0.45f)
+                            : lines_color_hex(sel ? 0x80FF72 : 0x2EC4B6, 0.45f);
+
+                        Diligent::float3 pos_rel{
+                            static_cast<float>(u.x - camera.eye_x),
+                            static_cast<float>(u.y - camera.eye_y),
+                            static_cast<float>(u.z - camera.eye_z)
+                        };
+                        Diligent::float3 gnd_rel{
+                            static_cast<float>(u.x - camera.eye_x),
+                            static_cast<float>(u.ground_y + 0.4 - camera.eye_y),
+                            static_cast<float>(u.z - camera.eye_z)
+                        };
+
+                        lines_ring_3d(lb, gnd_rel, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f},
+                                      sel ? 8.5f : 6.5f, sel ? 2.0f : 1.3f, col_main, col_main);
+                        if (sel) {
+                            lines_ring_3d(lb, gnd_rel, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f},
+                                          11.5f, 1.2f, col_tether, col_tether);
+                        }
+
+                        lines_line_3d(lb, gnd_rel, pos_rel, 1.3f, col_tether, col_main,
+                                      true, true, 0.2f, high ? 10.0f : 0.0f, 0.55f);
+
+                        Diligent::float3 nose = quat_rotate_vec(u.qx, u.qy, u.qz, u.qw, {0.0f, 0.0f, 1.0f});
+                        Diligent::float3 wing = quat_rotate_vec(u.qx, u.qy, u.qz, u.qw, {1.0f, 0.0f, 0.0f});
+                        lines_line_3d(lb, pos_rel, pos_rel + nose * 14.0f, 2.2f,
+                                      lines_color_hex(0xFFFFFF, 0.95f), col_main);
+                        lines_line_3d(lb, pos_rel - wing * 9.0f, pos_rel + wing * 9.0f, 1.8f,
+                                      col_main, col_main);
+
+                        float speed = static_cast<float>(std::sqrt(u.vx * u.vx + u.vy * u.vy + u.vz * u.vz));
+                        if (speed > 1.0f) {
+                            float vlen = std::min(speed * 0.25f, 24.0f);
+                            Diligent::float3 vdir{
+                                static_cast<float>(u.vx) / speed,
+                                static_cast<float>(u.vy) / speed,
+                                static_cast<float>(u.vz) / speed
+                            };
+                            lines_line_3d(lb, pos_rel, pos_rel + vdir * vlen, 1.5f,
+                                          lines_color_hex(0xFF9F1C, 0.85f), lines_color_hex(0xFF9F1C, 0.35f));
+                        }
+
+                        if (u.has_target) {
+                            double ty = sample_h(u.target_x, u.target_z);
+                            Diligent::float3 tgt_rel{
+                                static_cast<float>(u.target_x - camera.eye_x),
+                                static_cast<float>(ty + 0.5 - camera.eye_y),
+                                static_cast<float>(u.target_z - camera.eye_z)
+                            };
+                            lines_line_3d(lb, pos_rel, tgt_rel, 1.5f, col_tether, col_main,
+                                          true, true, 0.25f, 12.0f, 0.5f);
+                            lines_ring_3d(lb, tgt_rel, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f},
+                                          7.0f, 1.6f, col_main, col_main);
+                        }
+
+                        Diligent::float2 screen_dp{};
+                        if (lines_project_world(lb, pos_rel, &screen_dp)) {
+                            constexpr float kTriUpRot = 1.5707963f;
+                            const float tri_r = sel ? 10.0f : 8.0f;
+                            Diligent::float2 banner_dp{screen_dp.x, screen_dp.y - 16.0f};
+                            lines_line_2d(lb, {screen_dp.x, screen_dp.y - 3.0f},
+                                          {banner_dp.x, banner_dp.y + tri_r * 0.5f},
+                                          1.2f, col_tether, col_main);
+                            lines_poly_2d(lb, banner_dp, tri_r, 3, kTriUpRot,
+                                          sel ? 2.0f : 1.6f, 1.2f,
+                                          sel ? lines_color_hex(0xFFFFFF, 0.95f) : lines_color_hex(0x0B0F17, 0.95f),
+                                          col_main);
+                            if (sel) {
+                                lines_poly_2d(lb, banner_dp, tri_r + 3.5f, 3, kTriUpRot,
+                                              1.2f, 1.5f, col_main);
+                            }
+                        }
+                    }
+
+                    if (lmb_dragging) {
+                        Diligent::float2 c{(lmb_start_x + lmb_cur_x) * 0.5f, (lmb_start_y + lmb_cur_y) * 0.5f};
+                        Diligent::float2 hs{std::fabs(lmb_cur_x - lmb_start_x) * 0.5f,
+                                            std::fabs(lmb_cur_y - lmb_start_y) * 0.5f};
+                        lines_rect_2d(lb, c, hs, 2.0f, 1.4f,
+                                      lines_color_hex(0xFFD166, 0.90f),
+                                      lines_color_hex(0xFFD166, 0.12f));
                     }
                 });
         }

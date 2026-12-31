@@ -208,6 +208,105 @@ uint32_t assets_load_mesh(AssetStore* store, GpuContext* gpu, const std::string&
     return id;
 }
 
+uint32_t assets_create_sphere_mesh(AssetStore* store, GpuContext* gpu, const std::string& name, float radius, uint32_t rings, uint32_t sectors) {
+    if (!store || !gpu) return UINT32_MAX;
+    if (auto it = store->mesh_lookup.find(name); it != store->mesh_lookup.end()) {
+        return it->second;
+    }
+
+    rings   = std::max(rings, 4u);
+    sectors = std::max(sectors, 6u);
+    const float kPi = 3.14159265358979323846f;
+
+    MeshAsset m{};
+    m.vertices.reserve(static_cast<size_t>(rings + 1) * (sectors + 1));
+    for (uint32_t r = 0; r <= rings; ++r) {
+        float v     = static_cast<float>(r) / static_cast<float>(rings);
+        float theta = v * kPi;
+        float st    = std::sin(theta);
+        float ct    = std::cos(theta);
+        for (uint32_t s = 0; s <= sectors; ++s) {
+            float u   = static_cast<float>(s) / static_cast<float>(sectors);
+            float phi = u * 2.0f * kPi;
+            float sp  = std::sin(phi);
+            float cp  = std::cos(phi);
+
+            Vertex vert{};
+            vert.normal[0]  = st * cp;
+            vert.normal[1]  = ct;
+            vert.normal[2]  = st * sp;
+            vert.pos[0]     = vert.normal[0] * radius;
+            vert.pos[1]     = vert.normal[1] * radius;
+            vert.pos[2]     = vert.normal[2] * radius;
+            vert.uv[0]      = u;
+            vert.uv[1]      = v;
+            vert.tangent[0] = -sp;
+            vert.tangent[1] = 0.0f;
+            vert.tangent[2] = cp;
+            vert.tangent[3] = 1.0f;
+            m.vertices.push_back(vert);
+        }
+    }
+
+    const uint32_t row = sectors + 1;
+    m.indices.reserve(static_cast<size_t>(rings) * sectors * 6);
+    for (uint32_t r = 0; r < rings; ++r) {
+        for (uint32_t s = 0; s < sectors; ++s) {
+            uint32_t a = r * row + s;
+            uint32_t b = a + 1;
+            uint32_t c = (r + 1) * row + s;
+            uint32_t d = c + 1;
+            // Winding matches FrontCounterClockwise = true outward normals
+            m.indices.push_back(a); m.indices.push_back(b); m.indices.push_back(c);
+            m.indices.push_back(b); m.indices.push_back(d); m.indices.push_back(c);
+        }
+    }
+
+    Submesh sm{};
+    sm.index_offset = 0;
+    sm.index_count  = static_cast<uint32_t>(m.indices.size());
+    std::snprintf(sm.material, sizeof(sm.material), "placeholder");
+    m.submeshes.push_back(sm);
+
+    MeshClusterGroup grp{};
+    grp.depth  = 0;
+    grp.radius = radius;
+    grp.error  = 1e30f; // Root cluster group always passes CLOD parent threshold
+    m.groups.push_back(grp);
+
+    MeshCluster cl{};
+    cl.index_offset     = 0;
+    cl.index_count      = static_cast<uint32_t>(m.indices.size());
+    cl.group_id         = 0;
+    cl.refined_group_id = -1;
+    cl.depth            = 0;
+    cl.submesh_index    = 0;
+    cl.radius           = radius;
+    m.clusters.push_back(cl);
+
+    m.header.magic          = kMeshMagic;
+    m.header.version        = kMeshVersion;
+    m.header.vertex_count   = static_cast<uint32_t>(m.vertices.size());
+    m.header.index_count    = static_cast<uint32_t>(m.indices.size());
+    m.header.submesh_count  = 1;
+    m.header.socket_count   = 0;
+    m.header.group_count    = 1;
+    m.header.cluster_count  = 1;
+    m.header.base_triangles = static_cast<uint32_t>(m.indices.size() / 3);
+    for (int i = 0; i < 3; ++i) {
+        m.header.bounds_min[i] = -radius;
+        m.header.bounds_max[i] =  radius;
+    }
+
+    m.vb = gpu_create_static_buffer(gpu, "Sphere VB", m.vertices.data(), m.vertices.size() * sizeof(Vertex),   Diligent::BIND_VERTEX_BUFFER);
+    m.ib = gpu_create_static_buffer(gpu, "Sphere IB", m.indices.data(),  m.indices.size()  * sizeof(uint32_t), Diligent::BIND_INDEX_BUFFER);
+
+    uint32_t id = static_cast<uint32_t>(store->meshes.size());
+    store->meshes.push_back(std::move(m));
+    store->mesh_lookup[name] = id;
+    return id;
+}
+
 uint32_t assets_load_trimsheet(AssetStore* store, GpuContext* gpu, const std::string& name_or_dir, bool force_reload) {
     if (!store || !gpu) return UINT32_MAX;
     uint32_t existing_id = UINT32_MAX;

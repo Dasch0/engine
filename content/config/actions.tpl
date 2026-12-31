@@ -8,3 +8,5 @@ camera_reset      ; Reset Orbit       ; Camera ; R              |
 terrain_mode      ; Terrain Mode      ; View   ; H              |
 sun_ccw           ; Sun Left          ; View   ; Q              |
 sun_cw            ; Sun Right         ; View   ; E              |
+toggle_altitude   ; Toggle Altitude   ; Unit   ; F              | Space
+select_all        ; Select All Units  ; Unit   ; Tab            |

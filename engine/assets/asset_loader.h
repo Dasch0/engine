@@ -77,6 +77,7 @@ void assets_init(AssetStore* store, const std::string& content_root);
 void assets_shutdown(AssetStore* store);
 
 uint32_t assets_load_mesh(AssetStore* store, GpuContext* gpu, const std::string& name_or_path, bool force_reload = false);
+uint32_t assets_create_sphere_mesh(AssetStore* store, GpuContext* gpu, const std::string& name, float radius = 4.0f, uint32_t rings = 16, uint32_t sectors = 24);
 uint32_t assets_load_trimsheet(AssetStore* store, GpuContext* gpu, const std::string& name_or_dir, bool force_reload = false);
 
 std::vector<std::string> assets_list_cooked_meshes(const AssetStore* store);

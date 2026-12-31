@@ -117,6 +117,7 @@ add_library(rts_engine STATIC
     engine/core/gpu.cpp
     engine/core/input.cpp
     engine/core/sim.cpp
+    engine/sim/movement.cpp
     engine/assets/asset_loader.cpp
     engine/editor/model_viewer.cpp
     engine/render/shadows.cpp

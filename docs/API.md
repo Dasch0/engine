@@ -89,11 +89,22 @@
 - `sim_shutdown(SimSession*) -> void`: shuts down `lockstep::World`
 - `sim_extract_scene(const SimSession*, double cam_x, double cam_y, double cam_z, ExtractedScene* out) -> void`: interpolates `SimTransform` between previous/current frames into camera-relative `models` and `volumes`
 
+## sim/movement.h
+
+- `AltitudeMode`: `Low` (~8 m AGL, reduced speed, tight agility), `High` (~100 m AGL, high speed, wider banked turns)
+- `AirMoverSpec`: tunable helicopter flight envelope (high/low AGL & speed, accel/decel, climb/descent, yaw rate/accel, turn enter/exit hysteresis, spool time constant, lateral drag, attitude limits)
+- `AirMoverComp`: `{ vx, vy, vz, yaw, yaw_rate, pitch, roll, thrust_spool, alt_blend, turn_state, altitude_mode }` (ECS component)
+- `MoveOrderComp`: `{ target_x, target_z, has_target }` (ECS component)
+- `air_mover_default_helicopter() -> AirMoverSpec`: default BA-style helicopter profile
+- `air_mover_step_unit(SimTransform*, AirMoverComp*, MoveOrderComp*, const AirMoverSpec&, const HeightMapAsset* terrain, double dt) -> void`: steps one air unit deterministically with terrain-following lookahead, thrust spool/curve, yaw hysteresis, lateral drift, and pitch/roll attitude
+- `air_mover_step_frame(Frame*, const AirMoverSpec&, const HeightMapAsset* terrain, double dt) -> void`: steps all entities with `SimTransform`, `AirMoverComp`, and `MoveOrderComp`
+
 ## assets/asset_loader.h
 
 - `assets_init(AssetStore*, const std::string& content_root) -> void`
 - `assets_shutdown(AssetStore*) -> void`: releases GPU buffers and textures
 - `assets_load_mesh(AssetStore*, GpuContext*, const std::string& name_or_path, bool force_reload = false) -> uint32_t`: loads cooked `.mesh` (`content/models/cooked/<name>.mesh` or explicit path); caches unless `force_reload`
+- `assets_create_sphere_mesh(AssetStore*, GpuContext*, const std::string& name, float radius = 4.0f, uint32_t rings = 16, uint32_t sectors = 24) -> uint32_t`: builds and caches a procedural unit sphere `MeshAsset` compatible with the CLOD PBR pipeline
 - `assets_load_trimsheet(AssetStore*, GpuContext*, const std::string& name_or_dir, bool force_reload = false) -> uint32_t`: loads PBR trimsheet directory (`content/materials/trimsheets/<name>` or explicit dir) with neutral fallbacks
 - `assets_list_cooked_meshes(const AssetStore*) -> std::vector<std::string>`: lists `*.mesh` files under `content/models/cooked/`
 - `assets_list_trimsheets(const AssetStore*) -> std::vector<std::string>`: lists directories under `content/materials/trimsheets/`
