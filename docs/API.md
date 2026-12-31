@@ -165,7 +165,7 @@
 - `ui_consume_display_changed(UiSystem*) -> bool`
 - `ui_consume_bindings_changed(UiSystem*) -> bool`
 - `ui_sync_model_viewer(UiSystem*, meshes, sel_mesh, trims, sel_trim, info_text, socket_names, socket_fx, sel_socket, show_sockets, show_grid, show_bounds) -> void`: updates Model Viewer dock state
-- `ui_sync_lobby(UiSystem*, is_leader, status, maps, sel_map, map_label, deck_names, sel_deck, local_ready, players) -> void`: updates Lobby state
+- `ui_sync_lobby(UiSystem*, is_leader, status, host_ip, host_port, maps, sel_map, map_label, deck_names, sel_deck, local_ready, players) -> void`: updates Lobby state
 - `ui_sync_match(UiSystem*, in_match, status, deploy_units, armed_unit_id) -> void`: updates in-match deploy bar state
 - `ui_consume_editor_actions(UiSystem*, std::vector<UiEditorAction>* out) -> void`: drains queued editor UI commands
 - `ui_consume_match_actions(UiSystem*, std::vector<UiMatchAction>* out) -> void`: drains queued deck/lobby/match UI commands

@@ -219,9 +219,10 @@ bool lobby_host(
         return false;
     }
 
+    std::string lan_ip = detect_local_ipv4();
     lobby->role           = LobbyRole::Host;
     lobby->port           = port;
-    lobby->host_ip        = "127.0.0.1";
+    lobby->host_ip        = lan_ip.empty() ? "127.0.0.1" : lan_ip;
     lobby->local_name     = player_name.empty() ? "Host" : player_name;
     lobby->local_deck     = deck;
     lobby->local_slot     = 0;
@@ -238,13 +239,7 @@ bool lobby_host(
     self.is_leader = true;
     lobby->players.assign(1, std::move(self));
 
-    std::string lan_ip = detect_local_ipv4();
-    std::string pstr   = std::to_string(port);
-    if (!lan_ip.empty()) {
-        lobby->status_text = "Host IP: " + lan_ip + " | Port: " + pstr + " (Local: 127.0.0.1:" + pstr + ")";
-    } else {
-        lobby->status_text = "Host IP: 127.0.0.1 | Port: " + pstr;
-    }
+    lobby->status_text = "Host IP: " + lobby->host_ip + " | Port: " + std::to_string(port);
     lobby->dirty       = true;
     return true;
 }

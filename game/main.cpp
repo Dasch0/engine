@@ -66,6 +66,8 @@ void sync_lobby_ui(
         ui,
         lobby.role == game::LobbyRole::Host,
         lobby.status_text,
+        lobby.host_ip,
+        lobby.port,
         maps, sel_map, lobby.map_name,
         deck_names, sel_deck,
         lobby.local_ready,

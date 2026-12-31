@@ -104,6 +104,8 @@ void ui_sync_lobby(
     UiSystem* ui,
     bool is_leader,
     const std::string& status,
+    const std::string& host_ip,
+    uint16_t host_port,
     const std::vector<std::string>& maps, int sel_map, const std::string& map_label,
     const std::vector<std::string>& deck_names, int sel_deck,
     bool local_ready,

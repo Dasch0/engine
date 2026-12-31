@@ -134,7 +134,11 @@
 
         <div class="panel" data-if="screen == 5">
             <h1>{{ lobby_is_leader ? 'Lobby (Leader)' : 'Lobby' }}</h1>
-            <div class="info">{{ lobby_status }}</div>
+            <div class="row" data-if="lobby_is_leader">
+                <span class="info">{{ lobby_status }}</span>
+                <button class="compact icon-btn" data-event-click="lobby_copy_addr()"><span class="clip-icon"><span class="clip-top"/></span></button>
+            </div>
+            <div class="info" data-if="!lobby_is_leader">{{ lobby_status }}</div>
 
             <div class="row">
                 <span>Map</span>

@@ -324,6 +324,8 @@ struct UiImpl {
 
     bool                          lobby_is_leader = false;
     Rml::String                   lobby_status;
+    Rml::String                   lobby_host_ip;
+    Rml::String                   lobby_host_port;
     Rml::Vector<UiItemRow>        lobby_maps;
     int                           lobby_sel_map   = 0;
     Rml::String                   lobby_map_label;
@@ -432,6 +434,8 @@ bool ui_init(UiSystem* ui, GpuContext* gpu, GraphicsSettings* settings, InputMap
 
     c.Bind("lobby_is_leader",  &im->lobby_is_leader);
     c.Bind("lobby_status",     &im->lobby_status);
+    c.Bind("lobby_host_ip",    &im->lobby_host_ip);
+    c.Bind("lobby_host_port",  &im->lobby_host_port);
     c.Bind("lobby_maps",       &im->lobby_maps);
     c.Bind("lobby_sel_map",    &im->lobby_sel_map);
     c.Bind("lobby_map_label",  &im->lobby_map_label);
@@ -587,8 +591,20 @@ bool ui_init(UiSystem* ui, GpuContext* gpu, GraphicsSettings* settings, InputMap
     });
     c.BindEventCallback("play_join", [ui, push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
         if (!ui->impl) return;
-        int port = std::atoi(ui->impl->play_port.c_str());
-        push_m(UiMatchCmd::JoinLobby, port > 0 ? port : 27020, ui->impl->play_name, ui->impl->play_host_ip);
+        std::string ip   = ui->impl->play_host_ip;
+        int         port = std::atoi(ui->impl->play_port.c_str());
+        if (size_t colon = ip.find(':'); colon != std::string::npos) {
+            int parsed = std::atoi(ip.c_str() + colon + 1);
+            if (parsed > 0) port = parsed;
+            ip = ip.substr(0, colon);
+        }
+        push_m(UiMatchCmd::JoinLobby, port > 0 ? port : 27020, ui->impl->play_name, ip);
+    });
+    c.BindEventCallback("lobby_copy_addr", [ui](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        if (ui->impl && !ui->impl->lobby_host_ip.empty()) {
+            std::string addr = ui->impl->lobby_host_ip + ":" + ui->impl->lobby_host_port;
+            SDL_SetClipboardText(addr.c_str());
+        }
     });
     c.BindEventCallback("lobby_leave", [push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
         push_m(UiMatchCmd::LeaveLobby);
@@ -637,6 +653,19 @@ void ui_resize(UiSystem* ui, uint32_t fb_w, uint32_t fb_h, float dpi) {
 
 void ui_process_event(UiSystem* ui, SDL_Window* window, SDL_Event* ev) {
     if (!ui->impl || !ui->impl->ctx) return;
+#ifdef __APPLE__
+    // RmlUi text inputs bind Copy/Paste/Cut/SelectAll to KM_CTRL; map macOS Cmd shortcuts
+    if (ev && (ev->type == SDL_EVENT_KEY_DOWN || ev->type == SDL_EVENT_KEY_UP) &&
+        (ev->key.mod & SDL_KMOD_GUI)) {
+        SDL_Keycode k = ev->key.key;
+        if (k == SDLK_C || k == SDLK_V || k == SDLK_X || k == SDLK_A) {
+            SDL_Event mapped = *ev;
+            mapped.key.mod = static_cast<SDL_Keymod>((mapped.key.mod & ~SDL_KMOD_GUI) | SDL_KMOD_CTRL);
+            RmlSDL::InputEventHandler(ui->impl->ctx, window, mapped);
+            return;
+        }
+    }
+#endif
     RmlSDL::InputEventHandler(ui->impl->ctx, window, *ev);
 }
 
@@ -728,6 +757,8 @@ void ui_sync_lobby(
     UiSystem* ui,
     bool is_leader,
     const std::string& status,
+    const std::string& host_ip,
+    uint16_t host_port,
     const std::vector<std::string>& maps, int sel_map, const std::string& map_label,
     const std::vector<std::string>& deck_names, int sel_deck,
     bool local_ready,
@@ -738,6 +769,8 @@ void ui_sync_lobby(
 
     im->lobby_is_leader = is_leader;
     im->lobby_status    = status;
+    im->lobby_host_ip   = host_ip;
+    im->lobby_host_port = std::to_string(host_port);
     im->play_status     = status;
     im->lobby_maps.resize(maps.size());
     for (size_t i = 0; i < maps.size(); ++i) {
