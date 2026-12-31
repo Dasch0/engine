@@ -3,10 +3,9 @@
 Unified artist & map asset pipeline CLI for rts_engine.
 Subcommands:
   cook-model     <input.fbx> [out_name]
-  cook-map       <input.png|tif|r16|img> <out_name> [--world-km W [D]] [--elev-range MIN MAX] ...
-  fetch-mola     <region> <out_name> [--size-km KM] [--stride N] [--raw-out PATH]
+  cook-map       <out_name> [cook_map.py flags...]
   cook-icon      <input.svg> [out_name] [--size N] [--px-range R]
-  cook-all       Cook all raw models, maps, and icons under content/
+  cook-all       Cook all raw models and icons under content/
   validate       Verify content folder structure and trimsheet completeness
 """
 
@@ -51,35 +50,10 @@ def cmd_cook_model(args):
 
 
 def cmd_cook_map(args):
-    src = args.input if os.path.exists(args.input) else os.path.join(CONTENT, "maps", "raw", args.input)
-    name = args.out
-    if not name.endswith(".hmap"):
-        name += ".hmap"
+    name = args.out[:-5] if args.out.endswith(".hmap") else args.out
     dst = name if os.path.isabs(name) else os.path.join(CONTENT, "maps", "cooked", name)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    cmd = [find_bin("cook_heightmap"), src, dst] + args.extra
-    run(cmd)
-
-
-def cmd_fetch_mola(args):
-    name = args.out
-    if not name.endswith(".hmap"):
-        name += ".hmap"
-    dst = name if os.path.isabs(name) else os.path.join(CONTENT, "maps", "cooked", name)
-    cmd = [
-        sys.executable,
-        os.path.join(TOOLS, "fetch_mola.py"),
-        "--region", args.region,
-        "--size-km", str(args.size_km),
-        "--stride", str(args.stride),
-        "--out", dst,
-    ]
-    if args.lat is not None and args.lon is not None:
-        cmd += ["--lat", str(args.lat), "--lon", str(args.lon)]
-    if args.raw_out:
-        raw_dst = args.raw_out if os.path.isabs(args.raw_out) else os.path.join(CONTENT, "maps", "raw", args.raw_out)
-        cmd += ["--raw-out", raw_dst]
-    run(cmd)
+    run([sys.executable, os.path.join(TOOLS, "cook_map.py"), "--out", dst] + args.extra)
 
 
 def cmd_cook_icon(args):
@@ -148,20 +122,9 @@ def main():
     p.set_defaults(fn=cmd_cook_model)
 
     p = sub.add_parser("cook-map")
-    p.add_argument("input")
     p.add_argument("out")
     p.add_argument("extra", nargs=argparse.REMAINDER)
     p.set_defaults(fn=cmd_cook_map)
-
-    p = sub.add_parser("fetch-mola")
-    p.add_argument("region", choices=["valles", "olympus", "jezero", "hellas", "gale"])
-    p.add_argument("out")
-    p.add_argument("--size-km", type=float, default=1900.0)
-    p.add_argument("--stride", type=int, default=1)
-    p.add_argument("--lat", type=float, default=None)
-    p.add_argument("--lon", type=float, default=None)
-    p.add_argument("--raw-out", default=None)
-    p.set_defaults(fn=cmd_fetch_mola)
 
     p = sub.add_parser("cook-icon")
     p.add_argument("input")

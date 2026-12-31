@@ -12,11 +12,19 @@ namespace rts {
 
 inline constexpr uint32_t kTerrainPatchGridDim = 32;
 inline constexpr uint32_t kTerrainMaxPatches   = 2048;
+inline constexpr uint32_t kTerrainMaxInsets    = 16;
 
 struct HeightPatchGPU {
     Diligent::float4 rel_origin_size;
     Diligent::float4 uv_origin_size;
     Diligent::float4 morph_lod;
+};
+
+struct InsetRegionGPU {
+    Diligent::float4 rel_min_size;
+    Diligent::float4 elev_params;
+    Diligent::float4 page_info;
+    Diligent::float4 extra_info;
 };
 
 struct TerrainBoundsPyramid {
@@ -34,6 +42,7 @@ struct TerrainRenderer {
     Diligent::RefCntAutoPtr<Diligent::IBuffer>                patch_ib;
     uint32_t                                                  patch_index_count = 0;
     Diligent::RefCntAutoPtr<Diligent::IBuffer>                patch_buf;
+    Diligent::RefCntAutoPtr<Diligent::IBuffer>                inset_region_buf;
     Diligent::RefCntAutoPtr<Diligent::IBuffer>                cb;
 
     Diligent::RefCntAutoPtr<Diligent::IPipelineState>         depth_pso;
@@ -41,6 +50,10 @@ struct TerrainRenderer {
     Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> depth_srb;
     Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> srb_classic;
     Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> srb_vsm;
+
+    Diligent::RefCntAutoPtr<Diligent::ITexture>               dummy_bc4_tiles;
+    Diligent::RefCntAutoPtr<Diligent::IBuffer>                dummy_bc4_meta;
+    Diligent::RefCntAutoPtr<Diligent::ITexture>               dummy_inset_pages;
 
     std::vector<HeightPatchGPU>                               patches;
 };

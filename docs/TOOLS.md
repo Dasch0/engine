@@ -7,16 +7,8 @@
 - `cook-model <input.fbx> [out_name]`
   - `input.fbx`: path or filename under `content/models/raw/`
   - `out_name`: output `.mesh` name under `content/models/cooked/` (defaults to input stem)
-- `cook-map <input> <out_name> [cook_heightmap flags...]`
-  - `input`: path or filename under `content/maps/raw/` (`.png`, `.tif`, `.img`, `.r16`, `.raw`)
-  - `out_name`: output `.hmap` name under `content/maps/cooked/`
-- `fetch-mola <region> <out_name> [--size-km KM] [--stride N] [--lat DEG --lon DEG] [--raw-out PATH]`
-  - `region`: `valles` | `olympus` | `jezero` | `hellas` | `gale`
-  - `out_name`: output `.hmap` name under `content/maps/cooked/`
-  - `--size-km`: square crop width/depth in km (default `1900.0`)
-  - `--stride`: integer subsample stride (`1` = 463 m/px, `2` = 926 m/px)
-  - `--lat`, `--lon`: override preset center coordinates in degrees
-  - `--raw-out`: optional raw `.r16` export path (defaults under `content/maps/raw/`)
+- `cook-map <out_name> [cook_map.py flags...]`
+  - `out_name`: output stem under `content/maps/cooked/` (writes `<out>.hmap`, `<out>.hbc4`, optional `<out>.hinset`)
 - `cook-icon <input.svg> [out_name] [--size N] [--px-range R]`
   - `input.svg`: path or filename under `content/icons/raw/`
   - `out_name`: output `.png` name under `content/icons/cooked/` (defaults to input stem)
@@ -33,29 +25,17 @@
 
 - Outputs `TMSH` v3 binary with CLOD cluster DAG, tangents, submeshes, and `sock_*` sockets.
 
-## cook_heightmap
+## cook_map.py
 
-`cook_heightmap <input | --test-mola-4000km> <output.hmap> [options]`
+`python3 tools/cook_map.py --out <stem> [--input <file> --world-km W D | --kaguya-moon] [options]`
 
-- `--world-km W [D]`: physical map width/depth in km
-- `--world-m W [D]`: physical map width/depth in meters
-- `--elev-range MIN MAX`: min/max elevation in meters
-- `--raw-dims W H`: pixel dimensions for headerless `.r16`/`.raw` inputs
-- `--raw-fmt FMT`: `u16le` | `u16be` | `i16le` | `i16be` | `f32le`
-- `--crop X Y W H`: pixel sub-rectangle crop
-- `--downsample N`: integer stride downsample (default `1`)
-- `--test-mola-4000km [--test-size N]`: generates synthetic 4000 km test `.hmap`
-
-## fetch_mola.py
-
-`python3 tools/fetch_mola.py --out <output.hmap> [options]`
-
-- `--region`: `valles` | `olympus` | `jezero` | `hellas` | `gale` (default `valles`)
-- `--lat DEG`, `--lon DEG`: custom center coordinates (`-90..90`, `-180..180`)
-- `--size-km KM`: square crop size in km (default `1900.0`)
-- `--stride N`: subsample stride (default `1`)
-- `--workers N`: parallel HTTP range workers (default `8`)
-- `--raw-out PATH`: optional `.r16` + `.txt` export for GIS/TerreSculptor
+- `--out <stem>`: output map stem (writes `<stem>.hmap`, `<stem>.hbc4`, and `<stem>.hinset` when `--poi` is passed)
+- `--input <file>`: local `.npy` or raw binary raster (`--raw-dims W H --raw-fmt f32le|i16le|i16be|u16le|u16be [--elev-range MIN MAX]`)
+- `--world-km W D`: physical map width/depth in km (required with `--input`)
+- `--kaguya-moon`: stream JAXA Kaguya TC 8.42 m/px seamless lunar tiles (`--lon-start`, `--lat-start`, `--tiles`, `--workers`)
+- `--base-dim N`: coarse `.hmap` resolution (default `2048`)
+- `--bc4-grid N`, `--bc4-tile N`, `--bc4-gutter N`, `--bc4-mips N`: tiled `.hbc4` parameters (default `16`, `1024`, `8`, `7`)
+- `--poi name:npy_path:cx_km:cz_km:cell_m`: repeatable high-res POI inset spec (emits 2-ring `2x`/`1x` `.hinset`)
 
 ## cook_msdf
 
@@ -65,13 +45,15 @@
 
 ## rts_game
 
-`rts_game [--map <name_or_path>] [--mesh <name_or_path>] [--trim <name_or_dir>] [--content <dir>] [--editor]`
+`rts_game [--map <name_or_path>] [--bc4 <name_or_path>] [--insets <name_or_path>] [--mesh <name_or_path>] [--trim <name_or_dir>] [--content <dir>] [--editor]`
 
-- `--map`: `.hmap` name in `content/maps/cooked/` or explicit path
+- `--map`: `.hmap` name in `content/maps/cooked/` or explicit path (auto-loads sibling `.hbc4` and `.hinset` if present)
+- `--bc4`: optional override `.hbc4` tiled residual map path
+- `--insets`: optional override `.hinset` POI cascade path
 - `--mesh`: `.mesh` name in `content/models/cooked/` or explicit path
 - `--trim`: trimsheet folder name in `content/materials/trimsheets/` or explicit dir (default `default`)
 - `--content`: override `content/` root directory
-- `--editor`: launch directly into the Model Viewer (also reachable via Main Menu -> Editor -> Model Viewer; supports drag-and-drop `.mesh` files)
+- `--editor`: launch directly into the Model Viewer
 
 ## Content Layout
 
@@ -79,7 +61,7 @@
 - `content/config/controls.cfg`: user hotkey overrides
 - `content/config/settings.cfg`: persisted graphics settings
 - `content/ui/main_menu.rml`, `content/ui/base.rcss`, `content/ui/fonts/`: RmlUi templates, stylesheets, fonts
-- `content/maps/raw/`, `content/maps/cooked/`: source DEMs/GIS exports and cooked `.hmap` files
+- `content/maps/raw/`, `content/maps/cooked/`: source rasters and cooked `.hmap` / `.hbc4` / `.hinset` map bundles
 - `content/models/raw/`, `content/models/cooked/`: source `.fbx` models and cooked `.mesh` files
 - `content/materials/trimsheets/<name>/`: `Diffuse.png` (`albedo.png`), `Normal.png` (`normal.png`), `Roughness.png` (`roughness.png`), `Metallic.png` (`metallic.png`), `Emissive.png` (`emissive.png`)
 - `content/icons/raw/`, `content/icons/cooked/`: source `.svg` icons and cooked MSDF `.png` files

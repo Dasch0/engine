@@ -97,9 +97,11 @@
 - `assets_load_trimsheet(AssetStore*, GpuContext*, const std::string& name_or_dir, bool force_reload = false) -> uint32_t`: loads PBR trimsheet directory (`content/materials/trimsheets/<name>` or explicit dir) with neutral fallbacks
 - `assets_list_cooked_meshes(const AssetStore*) -> std::vector<std::string>`: lists `*.mesh` files under `content/models/cooked/`
 - `assets_list_trimsheets(const AssetStore*) -> std::vector<std::string>`: lists directories under `content/materials/trimsheets/`
-- `assets_load_heightmap(const AssetStore*, GpuContext*, const std::string& name_or_path, HeightMapAsset* out) -> bool`: loads cooked `.hmap` (`content/maps/cooked/<name>.hmap` or explicit path) and uploads `R16_UNORM` GPU texture
+- `assets_load_heightmap(const AssetStore*, GpuContext*, const std::string& name_or_path, HeightMapAsset* out) -> bool`: loads `.hmap` coarse base (`content/maps/cooked/<name>.hmap` or explicit path) and auto-loads sibling `.hbc4` and `.hinset` layers if present
+- `assets_load_heightmap_bc4(const AssetStore*, GpuContext*, const std::string& name_or_path, HeightBc4Layer* out) -> bool`: loads tiled `BC4_UNORM` residual heightmap (`Texture2DArray` + tile metadata + mip-0 CPU blocks)
+- `assets_load_heightmap_insets(const AssetStore*, GpuContext*, const std::string& name_or_path, HeightInsetLayer* out) -> bool`: loads nested high-res POI inset cascade (`Texture2DArray` pages + lowpass + CPU pages)
 - `assets_load_icon_atlas(const AssetStore*, GpuContext*, const std::string& name_or_path, float px_range, IconAtlasAsset* out) -> bool`: loads cooked MSDF `.png` (`content/icons/cooked/<name>.png` or explicit path)
-- `heightmap_sample_m(const HeightMapAsset* map, double wx, double wz) -> double`: bilinear world-space height query in meters
+- `heightmap_sample_m(const HeightMapAsset* map, double wx, double wz) -> double`: world-space height query in meters (inset -> base + BC4 residual)
 
 ## render/renderer.h
 

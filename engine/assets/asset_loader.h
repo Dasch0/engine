@@ -32,10 +32,30 @@ struct TrimsheetAsset {
     Diligent::RefCntAutoPtr<Diligent::ITexture> emissive;
 };
 
+struct HeightBc4Layer {
+    HeightBc4Header                             header{};
+    std::vector<HeightBc4TileMeta>              meta;
+    std::vector<uint8_t>                        mip0_cpu; // Mip 0 BC4 blocks kept for O(1) CPU height queries
+    size_t                                      mip0_tile_bytes = 0;
+    Diligent::RefCntAutoPtr<Diligent::ITexture> tiles_tex;
+    Diligent::RefCntAutoPtr<Diligent::IBuffer>  meta_buf;
+};
+
+struct HeightInsetLayer {
+    HeightInsetHeader                           header{};
+    std::vector<HeightInsetRegion>              regions;
+    std::vector<uint16_t>                       pages_cpu;
+    uint32_t                                    page_mips = 1;
+    Diligent::RefCntAutoPtr<Diligent::ITexture> pages_tex;
+    Diligent::RefCntAutoPtr<Diligent::ITexture> lowpass_tex;
+};
+
 struct HeightMapAsset {
-    HeightMapHeader       header{};
-    std::vector<uint16_t> samples;
+    HeightMapHeader                             header{};
+    std::vector<uint16_t>                       samples;
     Diligent::RefCntAutoPtr<Diligent::ITexture> gpu_tex;
+    HeightBc4Layer                              bc4;
+    HeightInsetLayer                            insets;
 };
 
 struct IconAtlasAsset {
@@ -63,6 +83,8 @@ std::vector<std::string> assets_list_cooked_meshes(const AssetStore* store);
 std::vector<std::string> assets_list_trimsheets(const AssetStore* store);
 
 bool assets_load_heightmap(const AssetStore* store, GpuContext* gpu, const std::string& name_or_path, HeightMapAsset* out);
+bool assets_load_heightmap_bc4(const AssetStore* store, GpuContext* gpu, const std::string& name_or_path, HeightBc4Layer* out);
+bool assets_load_heightmap_insets(const AssetStore* store, GpuContext* gpu, const std::string& name_or_path, HeightInsetLayer* out);
 bool assets_load_icon_atlas(const AssetStore* store, GpuContext* gpu, const std::string& name_or_path, float px_range, IconAtlasAsset* out);
 
 double heightmap_sample_m(const HeightMapAsset* map, double wx, double wz);

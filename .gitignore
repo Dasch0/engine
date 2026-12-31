@@ -5,3 +5,4 @@ build/
 .vscode/
 .idea/
 compile_commands.json
+content/maps/raw/kaguya_cache/

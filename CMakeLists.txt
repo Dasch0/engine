@@ -193,12 +193,8 @@ target_include_directories(cook_mesh PRIVATE
 target_link_libraries(cook_mesh PRIVATE meshoptimizer)
 set_source_files_properties(${ufbx_SOURCE_DIR}/ufbx.c PROPERTIES COMPILE_OPTIONS "-w")
 
-add_executable(cook_heightmap
-    tools/cook_heightmap.cpp
-)
-target_include_directories(cook_heightmap PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine/assets
-    ${stb_SOURCE_DIR}
+add_library(bc4_enc SHARED
+    tools/bc4_enc.cpp
 )
 
 add_executable(cook_msdf
@@ -207,7 +203,7 @@ add_executable(cook_msdf
 target_include_directories(cook_msdf PRIVATE ${stb_SOURCE_DIR})
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    foreach(t rts_engine rts_game cook_mesh cook_heightmap cook_msdf)
+    foreach(t rts_engine rts_game cook_mesh bc4_enc cook_msdf)
         target_compile_options(${t} PRIVATE -Wall -Wextra)
     endforeach()
 endif()

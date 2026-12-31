@@ -49,12 +49,16 @@ int main(int argc, char** argv) {
 
     std::string content_dir  = RTS_CONTENT_DIR;
     std::string map_arg;
+    std::string bc4_arg;
+    std::string insets_arg;
     std::string mesh_arg;
     std::string trim_arg     = "default";
     bool        start_editor = false;
 
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--map") == 0 && i + 1 < argc)          map_arg      = argv[++i];
+        else if (std::strcmp(argv[i], "--bc4") == 0 && i + 1 < argc)     bc4_arg      = argv[++i];
+        else if (std::strcmp(argv[i], "--insets") == 0 && i + 1 < argc)  insets_arg   = argv[++i];
         else if (std::strcmp(argv[i], "--mesh") == 0 && i + 1 < argc)    mesh_arg     = argv[++i];
         else if (std::strcmp(argv[i], "--trim") == 0 && i + 1 < argc)    trim_arg     = argv[++i];
         else if (std::strcmp(argv[i], "--content") == 0 && i + 1 < argc) content_dir  = argv[++i];
@@ -93,6 +97,12 @@ int main(int argc, char** argv) {
 
     HeightMapAsset terrain_map{};
     bool has_terrain = !map_arg.empty() && assets_load_heightmap(&assets, &gpu, map_arg, &terrain_map);
+    if (has_terrain && !bc4_arg.empty()) {
+        assets_load_heightmap_bc4(&assets, &gpu, bc4_arg, &terrain_map.bc4);
+    }
+    if (has_terrain && !insets_arg.empty()) {
+        assets_load_heightmap_insets(&assets, &gpu, insets_arg, &terrain_map.insets);
+    }
 
     uint32_t trim_id = assets_load_trimsheet(&assets, &gpu, trim_arg);
     uint32_t mesh_id = mesh_arg.empty() ? 0 : assets_load_mesh(&assets, &gpu, mesh_arg);
@@ -141,7 +151,15 @@ int main(int argc, char** argv) {
     double h_max = has_terrain ? terrain_map.header.height_max_m :  10.0;
     if (has_terrain) {
         camera.configure_world(terrain_map.header.world_width_m, terrain_map.header.world_depth_m);
-        camera.snap_to(0.0, 0.0, std::min(terrain_map.header.world_width_m * 0.25, 2500.0), 0.0, 0.0, sample_h);
+        double tx = 0.0, tz = 0.0;
+        double dist = std::min(terrain_map.header.world_width_m * 0.12, 45000.0);
+        if (!terrain_map.insets.regions.empty()) {
+            const auto& r = terrain_map.insets.regions.back();
+            tx = r.world_min_x_m + r.world_width_m * 0.5;
+            tz = r.world_min_z_m + r.world_depth_m * 0.5;
+            dist = std::max(r.world_width_m * 1.6, 2500.0);
+        }
+        camera.snap_to(tx, tz, dist, 0.0, 0.0, sample_h);
     } else {
         camera.configure_world(4000.0, 4000.0);
         camera.snap_to(0.0, 0.0, 220.0, 0.0, 0.0, sample_h);
