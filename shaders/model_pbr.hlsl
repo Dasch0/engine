@@ -119,7 +119,7 @@ float sample_vsm_tap(float2 luv, float depth, uint vpages, uint pside) {
 
     uint   slot    = ent & 0xFFFFu;
     uint2  pt      = uint2(slot % pside, slot / pside);
-    float2 in_page = clamp(frac(vp_f), 0.5 / 128.0, 127.5 / 128.0);
+    float2 in_page = clamp(vp_f - float2(vp), 0.5 / 128.0, 127.5 / 128.0);
     float2 auv     = (float2(pt) + in_page) / float(pside);
     return g_shadow_map.SampleCmpLevelZero(g_shadow_cmp, auv, depth);
 }

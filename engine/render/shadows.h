@@ -11,12 +11,14 @@
 
 namespace rts {
 
-inline constexpr uint32_t kShadowMapSize   = 2048;
-inline constexpr uint32_t kVsmPoolSize     = 4096;
-inline constexpr uint32_t kVsmPhysPerSide  = 32;
-inline constexpr uint32_t kVsmMaxPhysPages = kVsmPhysPerSide * kVsmPhysPerSide;
-inline constexpr uint32_t kVsmMaxVirtPages = 128 * 128;
-inline constexpr uint32_t kVolShadowSize   = 512;
+inline constexpr uint32_t kShadowMapSize       = 2048;
+inline constexpr uint32_t kVsmPoolSize         = 4096;
+inline constexpr uint32_t kVsmPhysPerSide      = 32;
+inline constexpr uint32_t kVsmMaxPhysPages     = kVsmPhysPerSide * kVsmPhysPerSide;
+inline constexpr uint32_t kVsmMaxVirtPages     = 128 * 128;
+inline constexpr uint32_t kVsmCasterMaskWords  = kVsmMaxVirtPages / 32;
+inline constexpr uint32_t kVsmMaxIndirectDraws = 8192;
+inline constexpr uint32_t kVolShadowSize       = 512;
 
 struct ShadowSystem {
     Diligent::RefCntAutoPtr<Diligent::ITexture> shadow_map;
@@ -28,6 +30,8 @@ struct ShadowSystem {
     Diligent::RefCntAutoPtr<Diligent::IBuffer> vsm_active_buf;
     Diligent::RefCntAutoPtr<Diligent::IBuffer> vsm_counter_buf;
     Diligent::RefCntAutoPtr<Diligent::IBuffer> vsm_indirect_buf;
+    Diligent::RefCntAutoPtr<Diligent::IBuffer> vsm_caster_mask_buf;
+    Diligent::RefCntAutoPtr<Diligent::IBuffer> vsm_draw_list_buf;
 
     Diligent::RefCntAutoPtr<Diligent::IBuffer> shadow_cb;
     Diligent::RefCntAutoPtr<Diligent::IBuffer> vsm_alloc_cb;
@@ -58,8 +62,11 @@ void shadows_bind_depth(ShadowSystem* s, Diligent::ITextureView* depth_srv);
 
 void shadows_compute_light_vp(
     Diligent::float3 light_dir,
+    double eye_x, double eye_y, double eye_z,
     Diligent::float3 focus_rel,
     float radius,
+    uint32_t snap_res,
+    float min_depth_half,
     Diligent::float4x4* out_light_vp,
     float* out_ray_len);
 
@@ -72,6 +79,7 @@ void shadows_render_classic(
 void shadows_render_vsm(
     ShadowSystem* s, GpuContext* gpu, const AssetStore* assets,
     const std::vector<RenderModelInstance>& models,
+    const std::vector<std::vector<uint32_t>>& active_clusters_per_model,
     const Diligent::float4x4& inv_vp, const Diligent::float4x4& light_vp,
     uint32_t fb_w, uint32_t fb_h, uint32_t vsm_vpages);
 

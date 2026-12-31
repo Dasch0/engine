@@ -137,7 +137,13 @@ void renderer_render_frame(
 
     float4x4 light_vp;
     float    light_ray_len = 500.0f;
-    shadows_compute_light_vp(light_dir, cam.focus_rel, cam.shadow_radius, &light_vp, &light_ray_len);
+    uint32_t shadow_snap   = (settings.shadows == ShadowQuality::Vsm8K || settings.shadows == ShadowQuality::Vsm16K)
+        ? shadow_vsm_virtual_pages(settings.shadows)
+        : kShadowMapSize;
+    shadows_compute_light_vp(
+        light_dir, cam.eye_x, cam.eye_y, cam.eye_z, cam.focus_rel,
+        cam.shadow_radius, shadow_snap, render_terrain ? 450.0f : 0.0f,
+        &light_vp, &light_ray_len);
 
     bool has_vol_shadow = (settings.shadows != ShadowQuality::Off);
     float clod_err_px   = detail_clod_error_px(settings.render_detail);
@@ -171,7 +177,7 @@ void renderer_render_frame(
     if (settings.shadows == ShadowQuality::Simple2K) {
         shadows_render_classic(&r->shadows, gpu, assets, scene.models, r->active_clusters, light_vp);
     } else if (settings.shadows == ShadowQuality::Vsm8K || settings.shadows == ShadowQuality::Vsm16K) {
-        shadows_render_vsm(&r->shadows, gpu, assets, scene.models, inv_vp_rel, light_vp,
+        shadows_render_vsm(&r->shadows, gpu, assets, scene.models, r->active_clusters, inv_vp_rel, light_vp,
                            fb_w, fb_h, shadow_vsm_virtual_pages(settings.shadows));
     }
     shadows_render_volumes(&r->shadows, gpu, light_vp, light_ray_len, scene.volumes, has_vol_shadow);

@@ -2,7 +2,9 @@
 #include "render/volumes.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstring>
 
 namespace rts {
 
@@ -29,6 +31,19 @@ struct VsmMarkCB {
 struct VsmRenderCB {
     float4x4 light_vp;
     float4   vsm_params;
+    float4   caster_page_rect;
+};
+
+struct VsmDrawItem {
+    uint32_t index_count;
+    uint32_t first_index;
+};
+
+struct VsmVisibleCaster {
+    size_t   model_idx;
+    float4   page_rect;
+    uint32_t draw_offset;
+    uint32_t draw_count;
 };
 
 struct VolShadowCB {
@@ -70,11 +85,13 @@ bool shadows_init(ShadowSystem* s, GpuContext* gpu) {
     s->vsm_pool       = gpu_create_texture_2d(gpu, "VSM Physical Pool", kVsmPoolSize, kVsmPoolSize, TEX_FORMAT_D32_FLOAT, BIND_DEPTH_STENCIL | BIND_SHADER_RESOURCE);
     s->vol_shadow_map = gpu_create_texture_2d(gpu, "Volumetric Shadow Map", kVolShadowSize, kVolShadowSize, TEX_FORMAT_RGBA16_FLOAT, BIND_RENDER_TARGET | BIND_SHADER_RESOURCE);
 
-    s->vsm_req_buf      = gpu_create_structured_buffer(gpu, "VSM Page Requests", kVsmMaxVirtPages, sizeof(uint32_t), BIND_UNORDERED_ACCESS | BIND_SHADER_RESOURCE);
-    s->vsm_table_buf    = gpu_create_structured_buffer(gpu, "VSM Page Table",    kVsmMaxVirtPages, sizeof(uint32_t), BIND_UNORDERED_ACCESS | BIND_SHADER_RESOURCE);
-    s->vsm_active_buf   = gpu_create_structured_buffer(gpu, "VSM Active Pages",  kVsmMaxPhysPages, sizeof(uint32_t) * 4, BIND_UNORDERED_ACCESS | BIND_SHADER_RESOURCE);
-    s->vsm_counter_buf  = gpu_create_structured_buffer(gpu, "VSM Alloc Counter", 2, sizeof(uint32_t), BIND_UNORDERED_ACCESS);
-    s->vsm_indirect_buf = gpu_create_structured_buffer(gpu, "VSM Indirect Args", 5, sizeof(uint32_t), BIND_UNORDERED_ACCESS | BIND_INDIRECT_DRAW_ARGS);
+    s->vsm_req_buf         = gpu_create_structured_buffer(gpu, "VSM Page Requests", kVsmMaxVirtPages, sizeof(uint32_t), BIND_UNORDERED_ACCESS | BIND_SHADER_RESOURCE);
+    s->vsm_table_buf       = gpu_create_structured_buffer(gpu, "VSM Page Table",    kVsmMaxVirtPages, sizeof(uint32_t), BIND_UNORDERED_ACCESS | BIND_SHADER_RESOURCE);
+    s->vsm_active_buf      = gpu_create_structured_buffer(gpu, "VSM Active Pages",  kVsmMaxPhysPages, sizeof(uint32_t) * 4, BIND_UNORDERED_ACCESS | BIND_SHADER_RESOURCE);
+    s->vsm_counter_buf     = gpu_create_structured_buffer(gpu, "VSM Alloc Counter", 2, sizeof(uint32_t), BIND_UNORDERED_ACCESS);
+    s->vsm_indirect_buf    = gpu_create_structured_buffer(gpu, "VSM Indirect Args", kVsmMaxIndirectDraws * 5, sizeof(uint32_t), BIND_UNORDERED_ACCESS | BIND_INDIRECT_DRAW_ARGS);
+    s->vsm_caster_mask_buf = gpu_create_structured_buffer(gpu, "VSM Caster Mask",   kVsmCasterMaskWords, sizeof(uint32_t), BIND_SHADER_RESOURCE, USAGE_DYNAMIC, CPU_ACCESS_WRITE);
+    s->vsm_draw_list_buf   = gpu_create_structured_buffer(gpu, "VSM Draw List",     kVsmMaxIndirectDraws, sizeof(VsmDrawItem), BIND_SHADER_RESOURCE, USAGE_DYNAMIC, CPU_ACCESS_WRITE);
 
     s->shadow_cb     = gpu_create_dynamic_buffer(gpu, "Shadow CB",     sizeof(ShadowCB),    BIND_UNIFORM_BUFFER);
     s->vsm_alloc_cb  = gpu_create_dynamic_buffer(gpu, "VSM Alloc CB",  sizeof(VsmAllocCB),  BIND_UNIFORM_BUFFER);
@@ -137,7 +154,6 @@ bool shadows_init(ShadowSystem* s, GpuContext* gpu) {
         s->vsm_clear_srb->GetVariableByName(SHADER_TYPE_COMPUTE, "g_page_request")->Set(s->vsm_req_buf->GetDefaultView(BUFFER_VIEW_UNORDERED_ACCESS));
         s->vsm_clear_srb->GetVariableByName(SHADER_TYPE_COMPUTE, "g_page_table")->Set(s->vsm_table_buf->GetDefaultView(BUFFER_VIEW_UNORDERED_ACCESS));
         s->vsm_clear_srb->GetVariableByName(SHADER_TYPE_COMPUTE, "g_alloc_counter")->Set(s->vsm_counter_buf->GetDefaultView(BUFFER_VIEW_UNORDERED_ACCESS));
-        s->vsm_clear_srb->GetVariableByName(SHADER_TYPE_COMPUTE, "g_indirect_args")->Set(s->vsm_indirect_buf->GetDefaultView(BUFFER_VIEW_UNORDERED_ACCESS));
     }
 
     {
@@ -165,6 +181,7 @@ bool shadows_init(ShadowSystem* s, GpuContext* gpu) {
         s->vsm_alloc_pso->CreateShaderResourceBinding(&s->vsm_alloc_srb, true);
         s->vsm_alloc_srb->GetVariableByName(SHADER_TYPE_COMPUTE, "VsmAllocCB")->Set(s->vsm_alloc_cb);
         s->vsm_alloc_srb->GetVariableByName(SHADER_TYPE_COMPUTE, "g_page_request")->Set(s->vsm_req_buf->GetDefaultView(BUFFER_VIEW_UNORDERED_ACCESS));
+        s->vsm_alloc_srb->GetVariableByName(SHADER_TYPE_COMPUTE, "g_draw_list")->Set(s->vsm_draw_list_buf->GetDefaultView(BUFFER_VIEW_SHADER_RESOURCE));
         s->vsm_alloc_srb->GetVariableByName(SHADER_TYPE_COMPUTE, "g_page_table")->Set(s->vsm_table_buf->GetDefaultView(BUFFER_VIEW_UNORDERED_ACCESS));
         s->vsm_alloc_srb->GetVariableByName(SHADER_TYPE_COMPUTE, "g_active_pages")->Set(s->vsm_active_buf->GetDefaultView(BUFFER_VIEW_UNORDERED_ACCESS));
         s->vsm_alloc_srb->GetVariableByName(SHADER_TYPE_COMPUTE, "g_alloc_counter")->Set(s->vsm_counter_buf->GetDefaultView(BUFFER_VIEW_UNORDERED_ACCESS));
@@ -259,6 +276,8 @@ void shadows_shutdown(ShadowSystem* s) {
     s->vsm_active_buf.Release();
     s->vsm_counter_buf.Release();
     s->vsm_indirect_buf.Release();
+    s->vsm_caster_mask_buf.Release();
+    s->vsm_draw_list_buf.Release();
     s->shadow_map.Release();
     s->vsm_pool.Release();
     s->vol_shadow_map.Release();
@@ -275,19 +294,64 @@ void shadows_bind_depth(ShadowSystem* s, ITextureView* depth_srv) {
     s->vsm_mark_pso->CreateShaderResourceBinding(&s->vsm_mark_srb, true);
     s->vsm_mark_srb->GetVariableByName(SHADER_TYPE_COMPUTE, "VsmMarkCB")->Set(s->vsm_mark_cb);
     s->vsm_mark_srb->GetVariableByName(SHADER_TYPE_COMPUTE, "g_depth")->Set(depth_srv);
+    s->vsm_mark_srb->GetVariableByName(SHADER_TYPE_COMPUTE, "g_caster_mask")->Set(s->vsm_caster_mask_buf->GetDefaultView(BUFFER_VIEW_SHADER_RESOURCE));
     s->vsm_mark_srb->GetVariableByName(SHADER_TYPE_COMPUTE, "g_page_request")->Set(s->vsm_req_buf->GetDefaultView(BUFFER_VIEW_UNORDERED_ACCESS));
 }
 
 void shadows_compute_light_vp(
-    float3 light_dir, float3 focus_rel, float radius, float4x4* out_light_vp, float* out_ray_len)
+    float3 light_dir,
+    double eye_x, double eye_y, double eye_z,
+    float3 focus_rel, float radius, uint32_t snap_res, float min_depth_half,
+    float4x4* out_light_vp, float* out_ray_len)
 {
-    float r       = std::max(radius, 32.0f);
-    float dist    = r * 2.2f;
-    float zfar    = dist * 2.0f;
-    float3 ldir   = normalize(light_dir);
-    float3 up     = (std::fabs(ldir.y) < 0.99f) ? float3{0.0f, 1.0f, 0.0f} : float3{1.0f, 0.0f, 0.0f};
-    float3 lpos   = focus_rel + ldir * dist;
-    *out_light_vp = mat_look_at_rh(lpos, focus_rel, up) * mat_ortho_rh_zo(r, r, 1.0f, zfar);
+    // Quantize ortho half-extent to power-of-2 steps and snap light XY origin in double-precision
+    // world space so shadow texels and VSM virtual page borders stay world-locked during pan/zoom.
+    float r    = std::exp2(std::ceil(std::log2(std::max(radius, 32.0f))));
+    float dist = std::max(r * 2.5f, min_depth_half);
+    float zfar = dist * 2.0f;
+
+    double ldx = light_dir.x, ldy = light_dir.y, ldz = light_dir.z;
+    double ldl = std::sqrt(ldx * ldx + ldy * ldy + ldz * ldz);
+    if (ldl > 1e-12) { ldx /= ldl; ldy /= ldl; ldz /= ldl; }
+    else             { ldx = 0.0; ldy = 1.0; ldz = 0.0; }
+
+    double fx  = -ldx, fy = -ldy, fz = -ldz;
+    double upx = (std::fabs(ldy) < 0.99) ? 0.0 : 1.0;
+    double upy = (std::fabs(ldy) < 0.99) ? 1.0 : 0.0;
+    double upz = 0.0;
+
+    double rx = fy * upz - fz * upy;
+    double ry = fz * upx - fx * upz;
+    double rz = fx * upy - fy * upx;
+    double rl = std::sqrt(rx * rx + ry * ry + rz * rz);
+    rx /= rl; ry /= rl; rz /= rl;
+
+    double ux = ry * fz - rz * fy;
+    double uy = rz * fx - rx * fz;
+    double uz = rx * fy - ry * fx;
+
+    double fwx    = eye_x + static_cast<double>(focus_rel.x);
+    double fwy    = eye_y + static_cast<double>(focus_rel.y);
+    double fwz    = eye_z + static_cast<double>(focus_rel.z);
+    double proj_x = fwx * rx + fwy * ry + fwz * rz;
+    double proj_y = fwx * ux + fwy * uy + fwz * uz;
+    double proj_z = fwx * fx + fwy * fy + fwz * fz;
+
+    double step   = (2.0 * static_cast<double>(r)) / static_cast<double>(std::max(snap_res, 1u));
+    double snap_x = std::floor(proj_x / step + 0.5) * step;
+    double snap_y = std::floor(proj_y / step + 0.5) * step;
+
+    float tx = static_cast<float>(eye_x * rx + eye_y * ry + eye_z * rz - snap_x);
+    float ty = static_cast<float>(eye_x * ux + eye_y * uy + eye_z * uz - snap_y);
+    float tz = static_cast<float>(proj_z - static_cast<double>(dist) - (eye_x * fx + eye_y * fy + eye_z * fz));
+
+    float4x4 lview(
+        static_cast<float>(rx), static_cast<float>(ux), static_cast<float>(-fx), 0.0f,
+        static_cast<float>(ry), static_cast<float>(uy), static_cast<float>(-fy), 0.0f,
+        static_cast<float>(rz), static_cast<float>(uz), static_cast<float>(-fz), 0.0f,
+        tx,                     ty,                     tz,                      1.0f
+    );
+    *out_light_vp = lview * mat_ortho_rh_zo(r, r, 1.0f, zfar);
     if (out_ray_len) *out_ray_len = zfar - 1.0f;
 }
 
@@ -334,31 +398,34 @@ void shadows_render_classic(
 void shadows_render_vsm(
     ShadowSystem* s, GpuContext* gpu, const AssetStore* assets,
     const std::vector<RenderModelInstance>& models,
+    const std::vector<std::vector<uint32_t>>& active_clusters_per_model,
     const float4x4& inv_vp, const float4x4& light_vp,
     uint32_t fb_w, uint32_t fb_h, uint32_t vsm_vpages)
 {
     if (!s->vsm_mark_srb) return;
     uint32_t total_vpages = vsm_vpages * vsm_vpages;
 
-    {
-        MapHelper<VsmAllocCB> cb(gpu->ctx, s->vsm_alloc_cb, MAP_WRITE, MAP_FLAG_DISCARD);
-        cb->vsm_cfg[0] = vsm_vpages;
-        cb->vsm_cfg[1] = kVsmPhysPerSide;
-        cb->vsm_cfg[2] = kVsmMaxPhysPages;
-        cb->vsm_cfg[3] = 0;
-    }
-    gpu->ctx->SetPipelineState(s->vsm_clear_pso);
-    gpu->ctx->CommitShaderResources(s->vsm_clear_srb, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-    gpu->ctx->DispatchCompute(DispatchComputeAttribs{(total_vpages + 63) / 64, 1, 1});
+    // Build per-caster virtual page occupancy mask and CLOD draw list for casters inside the light frustum
+    std::array<uint32_t, kVsmCasterMaskWords> caster_mask{};
+    std::vector<VsmVisibleCaster>             visible_casters;
+    std::vector<VsmDrawItem>                  draw_list;
+    visible_casters.reserve(models.size());
+    draw_list.reserve(models.size() * 4);
 
-    StateTransitionDesc uav_req{s->vsm_req_buf, RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_UNORDERED_ACCESS, STATE_TRANSITION_FLAG_NONE};
-    gpu->ctx->TransitionResourceStates(1, &uav_req);
+    float all_min_u = 1.0f, all_min_v = 1.0f, all_max_u = 0.0f, all_max_v = 0.0f;
+    const float vpages_f = static_cast<float>(vsm_vpages);
+    const float pcf_pad  = 2.0f / (vpages_f * 128.0f);
 
-    float min_u = 1.0f, min_v = 1.0f, max_u = 0.0f, max_v = 0.0f;
-    for (const auto& inst : models) {
+    for (size_t i = 0; i < models.size(); ++i) {
+        const RenderModelInstance& inst = models[i];
         if (inst.mesh_id >= assets->meshes.size()) continue;
-        const MeshHeader& h = assets->meshes[inst.mesh_id].header;
+        const MeshAsset& mesh = assets->meshes[inst.mesh_id];
+        if (!mesh.vb || !mesh.ib) continue;
+
+        const MeshHeader& h = mesh.header;
         float4x4 mvp_l = inst.model_rel * light_vp;
+        float min_u =  1e9f, min_v =  1e9f, min_z =  1e9f;
+        float max_u = -1e9f, max_v = -1e9f, max_z = -1e9f;
         for (int c = 0; c < 8; ++c) {
             float4 corner{
                 (c & 1) ? h.bounds_max[0] : h.bounds_min[0],
@@ -366,20 +433,102 @@ void shadows_render_vsm(
                 (c & 4) ? h.bounds_max[2] : h.bounds_min[2],
                 1.0f
             };
-            float4 lp = corner * mvp_l;
-            float  u  = (lp.x / lp.w) * 0.5f + 0.5f;
-            float  v  = 0.5f - (lp.y / lp.w) * 0.5f;
+            float4 lp    = corner * mvp_l;
+            float  inv_w = 1.0f / lp.w;
+            float  u     = (lp.x * inv_w) * 0.5f + 0.5f;
+            float  v     = 0.5f - (lp.y * inv_w) * 0.5f;
+            float  z     = lp.z * inv_w;
             min_u = std::min(min_u, u); max_u = std::max(max_u, u);
             min_v = std::min(min_v, v); max_v = std::max(max_v, v);
+            min_z = std::min(min_z, z); max_z = std::max(max_z, z);
         }
-    }
-    float pad = 1.0f / static_cast<float>(vsm_vpages);
-    float4 caster_uv = (min_u <= max_u)
-        ? float4{std::clamp(min_u - pad, 0.0f, 1.0f), std::clamp(min_v - pad, 0.0f, 1.0f),
-                 std::clamp(max_u + pad, 0.0f, 1.0f), std::clamp(max_v + pad, 0.0f, 1.0f)}
-        : float4{0.0f, 0.0f, 0.0f, 0.0f};
 
-    const uint32_t kMarkStride = 2;
+        if (max_u < 0.0f || min_u >= 1.0f || max_v < 0.0f || min_v >= 1.0f || max_z < 0.0f || min_z > 1.0f) {
+            continue;
+        }
+
+        int vx0 = std::clamp(static_cast<int>(std::floor((min_u - pcf_pad) * vpages_f)), 0, static_cast<int>(vsm_vpages) - 1);
+        int vx1 = std::clamp(static_cast<int>(std::floor((max_u + pcf_pad) * vpages_f)), 0, static_cast<int>(vsm_vpages) - 1);
+        int vy0 = std::clamp(static_cast<int>(std::floor((min_v - pcf_pad) * vpages_f)), 0, static_cast<int>(vsm_vpages) - 1);
+        int vy1 = std::clamp(static_cast<int>(std::floor((max_v + pcf_pad) * vpages_f)), 0, static_cast<int>(vsm_vpages) - 1);
+
+        uint32_t draw_off = static_cast<uint32_t>(draw_list.size());
+        if (i < active_clusters_per_model.size() && !active_clusters_per_model[i].empty()) {
+            for (uint32_t ci : active_clusters_per_model[i]) {
+                if (draw_list.size() >= kVsmMaxIndirectDraws) break;
+                const MeshCluster& cl = mesh.clusters[ci];
+                draw_list.push_back(VsmDrawItem{cl.index_count, cl.index_offset});
+            }
+        } else if (draw_list.size() < kVsmMaxIndirectDraws) {
+            draw_list.push_back(VsmDrawItem{mesh.header.base_triangles * 3, 0u});
+        }
+        uint32_t draw_cnt = static_cast<uint32_t>(draw_list.size()) - draw_off;
+        if (draw_cnt == 0) continue;
+
+        for (int vy = vy0; vy <= vy1; ++vy) {
+            uint32_t row = static_cast<uint32_t>(vy) * vsm_vpages;
+            for (int vx = vx0; vx <= vx1; ++vx) {
+                uint32_t idx = row + static_cast<uint32_t>(vx);
+                caster_mask[idx >> 5] |= (1u << (idx & 31u));
+            }
+        }
+
+        all_min_u = std::min(all_min_u, static_cast<float>(vx0) / vpages_f);
+        all_min_v = std::min(all_min_v, static_cast<float>(vy0) / vpages_f);
+        all_max_u = std::max(all_max_u, static_cast<float>(vx1 + 1) / vpages_f);
+        all_max_v = std::max(all_max_v, static_cast<float>(vy1 + 1) / vpages_f);
+
+        visible_casters.push_back(VsmVisibleCaster{
+            i,
+            float4{static_cast<float>(vx0), static_cast<float>(vy0), static_cast<float>(vx1), static_cast<float>(vy1)},
+            draw_off,
+            draw_cnt
+        });
+    }
+
+    // Explicit UAV barriers prevent cross-frame WAR/WAW overlap on persistent-UAV buffers
+    StateTransitionDesc pre_clear_bars[] = {
+        {s->vsm_req_buf,     RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_UNORDERED_ACCESS, STATE_TRANSITION_FLAG_UPDATE_STATE},
+        {s->vsm_counter_buf, RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_UNORDERED_ACCESS, STATE_TRANSITION_FLAG_UPDATE_STATE},
+    };
+    gpu->ctx->TransitionResourceStates(2, pre_clear_bars);
+
+    {
+        MapHelper<VsmAllocCB> cb(gpu->ctx, s->vsm_alloc_cb, MAP_WRITE, MAP_FLAG_DISCARD);
+        cb->vsm_cfg[0] = vsm_vpages;
+        cb->vsm_cfg[1] = kVsmPhysPerSide;
+        cb->vsm_cfg[2] = kVsmMaxPhysPages;
+        cb->vsm_cfg[3] = static_cast<uint32_t>(draw_list.size());
+    }
+    gpu->ctx->SetPipelineState(s->vsm_clear_pso);
+    gpu->ctx->CommitShaderResources(s->vsm_clear_srb, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    gpu->ctx->DispatchCompute(DispatchComputeAttribs{(total_vpages + 63) / 64, 1, 1});
+
+    if (visible_casters.empty() || draw_list.empty()) {
+        return;
+    }
+
+    {
+        MapHelper<uint32_t> dst(gpu->ctx, s->vsm_caster_mask_buf, MAP_WRITE, MAP_FLAG_DISCARD);
+        std::memcpy(dst, caster_mask.data(), caster_mask.size() * sizeof(uint32_t));
+    }
+    {
+        MapHelper<VsmDrawItem> dst(gpu->ctx, s->vsm_draw_list_buf, MAP_WRITE, MAP_FLAG_DISCARD);
+        std::memcpy(dst, draw_list.data(), draw_list.size() * sizeof(VsmDrawItem));
+    }
+
+    StateTransitionDesc uav_req{s->vsm_req_buf, RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_UNORDERED_ACCESS, STATE_TRANSITION_FLAG_NONE};
+    gpu->ctx->TransitionResourceStates(1, &uav_req);
+
+    const float mark_pad = 4.0f / (vpages_f * 128.0f);
+    float4 caster_uv{
+        std::clamp(all_min_u - mark_pad, 0.0f, 1.0f),
+        std::clamp(all_min_v - mark_pad, 0.0f, 1.0f),
+        std::clamp(all_max_u + mark_pad, 0.0f, 1.0f),
+        std::clamp(all_max_v + mark_pad, 0.0f, 1.0f)
+    };
+
+    const uint32_t kMarkStride = 1;
     {
         MapHelper<VsmMarkCB> cb(gpu->ctx, s->vsm_mark_cb, MAP_WRITE, MAP_FLAG_DISCARD);
         cb->inv_vp        = inv_vp;
@@ -397,35 +546,38 @@ void shadows_render_vsm(
     gpu->ctx->DispatchCompute(DispatchComputeAttribs{mx, my, 1});
 
     StateTransitionDesc uav_bars[] = {
-        {s->vsm_req_buf,      RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_UNORDERED_ACCESS, STATE_TRANSITION_FLAG_NONE},
-        {s->vsm_table_buf,    RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_UNORDERED_ACCESS, STATE_TRANSITION_FLAG_NONE},
-        {s->vsm_counter_buf,  RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_UNORDERED_ACCESS, STATE_TRANSITION_FLAG_NONE},
-        {s->vsm_indirect_buf, RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_UNORDERED_ACCESS, STATE_TRANSITION_FLAG_NONE},
+        {s->vsm_req_buf,     RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_UNORDERED_ACCESS, STATE_TRANSITION_FLAG_NONE},
+        {s->vsm_table_buf,   RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_UNORDERED_ACCESS, STATE_TRANSITION_FLAG_NONE},
+        {s->vsm_counter_buf, RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_UNORDERED_ACCESS, STATE_TRANSITION_FLAG_NONE},
     };
-    gpu->ctx->TransitionResourceStates(4, uav_bars);
+    gpu->ctx->TransitionResourceStates(3, uav_bars);
 
+    // Single workgroup guarantees deterministic center-out allocation and populates all indirect commands
     gpu->ctx->SetPipelineState(s->vsm_alloc_pso);
     gpu->ctx->CommitShaderResources(s->vsm_alloc_srb, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-    gpu->ctx->DispatchCompute(DispatchComputeAttribs{(total_vpages + 63) / 64, 1, 1});
+    gpu->ctx->DispatchCompute(DispatchComputeAttribs{1, 1, 1});
+
+    // Transition compute outputs before starting the render pass so all caster draws share one pass
+    StateTransitionDesc pre_render_bars[] = {
+        {s->vsm_active_buf,   RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_SHADER_RESOURCE,   STATE_TRANSITION_FLAG_UPDATE_STATE},
+        {s->vsm_indirect_buf, RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_INDIRECT_ARGUMENT, STATE_TRANSITION_FLAG_UPDATE_STATE},
+    };
+    gpu->ctx->TransitionResourceStates(2, pre_render_bars);
 
     ITextureView* sdsv = s->vsm_pool->GetDefaultView(TEXTURE_VIEW_DEPTH_STENCIL);
     gpu->ctx->SetRenderTargets(0, nullptr, sdsv, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     gpu->ctx->ClearDepthStencil(sdsv, CLEAR_DEPTH_FLAG, 1.0f, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     gpu->ctx->SetPipelineState(s->vsm_render_pso);
 
-    for (const auto& inst : models) {
-        if (inst.mesh_id >= assets->meshes.size()) continue;
-        const MeshAsset& mesh = assets->meshes[inst.mesh_id];
-        if (!mesh.vb || !mesh.ib) continue;
-
-        // Patch bytes 0..3 (IndexCount) per mesh while preserving GPU-allocated InstanceCount in bytes 4..7
-        uint32_t idx_count = mesh.header.base_triangles * 3;
-        gpu->ctx->UpdateBuffer(s->vsm_indirect_buf, 0, sizeof(uint32_t), &idx_count, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    for (const VsmVisibleCaster& vc : visible_casters) {
+        const RenderModelInstance& inst = models[vc.model_idx];
+        const MeshAsset&           mesh = assets->meshes[inst.mesh_id];
 
         {
             MapHelper<VsmRenderCB> cb(gpu->ctx, s->vsm_render_cb, MAP_WRITE, MAP_FLAG_DISCARD);
-            cb->light_vp   = inst.model_rel * light_vp;
-            cb->vsm_params = float4{static_cast<float>(vsm_vpages), static_cast<float>(kVsmPhysPerSide), 0.5f, 0.0f};
+            cb->light_vp         = inst.model_rel * light_vp;
+            cb->vsm_params       = float4{vpages_f, static_cast<float>(kVsmPhysPerSide), 0.5f, 0.0f};
+            cb->caster_page_rect = vc.page_rect;
         }
         gpu->ctx->CommitShaderResources(get_vsm_srb(s, assets, inst.trimsheet_id), RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
         IBuffer* vbs[] = {mesh.vb};
@@ -433,12 +585,15 @@ void shadows_render_vsm(
         gpu->ctx->SetVertexBuffers(0, 1, vbs, off, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, SET_VERTEX_BUFFERS_FLAG_RESET);
         gpu->ctx->SetIndexBuffer(mesh.ib, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 
-        DrawIndexedIndirectAttribs idraw;
-        idraw.IndexType                        = VT_UINT32;
-        idraw.pAttribsBuffer                   = s->vsm_indirect_buf;
-        idraw.Flags                            = DRAW_FLAG_VERIFY_ALL;
-        idraw.AttribsBufferStateTransitionMode = RESOURCE_STATE_TRANSITION_MODE_TRANSITION;
-        gpu->ctx->DrawIndexedIndirect(idraw);
+        for (uint32_t d = 0; d < vc.draw_count; ++d) {
+            DrawIndexedIndirectAttribs idraw;
+            idraw.IndexType                        = VT_UINT32;
+            idraw.pAttribsBuffer                   = s->vsm_indirect_buf;
+            idraw.DrawArgsOffset                   = static_cast<Uint64>(vc.draw_offset + d) * sizeof(uint32_t) * 5u;
+            idraw.Flags                            = DRAW_FLAG_VERIFY_ALL;
+            idraw.AttribsBufferStateTransitionMode = RESOURCE_STATE_TRANSITION_MODE_VERIFY;
+            gpu->ctx->DrawIndexedIndirect(idraw);
+        }
     }
 
     gpu->ctx->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);

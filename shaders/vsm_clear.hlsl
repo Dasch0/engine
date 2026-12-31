@@ -1,16 +1,14 @@
 cbuffer VsmAllocCB {
-    uint4 g_vsm_cfg; // x = virtual_pages (64), y = phys_pages_per_side (16), z = max_phys_pages (256), w = base_index_count
+    uint4 g_vsm_cfg; // x = virtual_pages, y = phys_pages_per_side, z = max_phys_pages, w = num_draws
 };
 
-struct PageReq     { uint v; };
-struct PageEntry   { uint v; };
-struct AllocCnt    { uint v; };
-struct IndirectArg { uint v; };
+struct PageReq   { uint v; };
+struct PageEntry { uint v; };
+struct AllocCnt  { uint v; };
 
-RWStructuredBuffer<PageReq>     g_page_request;
-RWStructuredBuffer<PageEntry>   g_page_table;
-RWStructuredBuffer<AllocCnt>    g_alloc_counter;
-RWStructuredBuffer<IndirectArg> g_indirect_args;
+RWStructuredBuffer<PageReq>   g_page_request;
+RWStructuredBuffer<PageEntry> g_page_table;
+RWStructuredBuffer<AllocCnt>  g_alloc_counter;
 
 [numthreads(64, 1, 1)]
 void CSMain(uint3 tid : SV_DispatchThreadID) {
@@ -22,10 +20,5 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     if (tid.x == 0u) {
         g_alloc_counter[0].v = 0u;
         g_alloc_counter[1].v = 0u;
-        g_indirect_args[0].v = g_vsm_cfg.w;
-        g_indirect_args[1].v = 0u;
-        g_indirect_args[2].v = 0u;
-        g_indirect_args[3].v = 0u;
-        g_indirect_args[4].v = 0u;
     }
 }

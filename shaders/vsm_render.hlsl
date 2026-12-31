@@ -1,6 +1,7 @@
 cbuffer VsmRenderCB {
     row_major float4x4 g_light_vp;
-    float4             g_vsm_params; // x = virtual_pages (64), y = phys_per_side (16), z = alpha_cutoff, w = unused
+    float4             g_vsm_params;       // x = virtual_pages, y = phys_per_side, z = alpha_cutoff, w = unused
+    float4             g_caster_page_rect; // x = min_vx, y = min_vy, z = max_vx, w = max_vy
 };
 
 StructuredBuffer<uint4> g_active_pages; // (vx, vy, px, py)
@@ -23,6 +24,14 @@ struct PSInput {
 
 void VSMain(in VSInput vin, out PSInput vout) {
     uint4 page = g_active_pages[vin.inst_id];
+    if (float(page.x) < g_caster_page_rect.x || float(page.x) > g_caster_page_rect.z ||
+        float(page.y) < g_caster_page_rect.y || float(page.y) > g_caster_page_rect.w) {
+        vout.sv_pos  = float4(2.0, 2.0, 2.0, 1.0);
+        vout.uv      = float2(0.0, 0.0);
+        vout.in_page = float2(-1.0, -1.0);
+        return;
+    }
+
     float vpages = g_vsm_params.x;
     float pside  = g_vsm_params.y;
 
