@@ -91,6 +91,13 @@ void sync_scenarios_ui(
     rts::ui_sync_scenarios(ui, scenarios, replay_names, status);
 }
 
+bool can_save_replay(const game::MatchSession& match) {
+    return match.active &&
+           match.mode != game::MatchMode::Replay &&
+           match.recorder.active &&
+           match.recorder.data.header.total_ticks > 0;
+}
+
 void sync_match_ui(
     rts::UiSystem* ui,
     const game::MatchSession& match,
@@ -105,7 +112,11 @@ void sync_match_ui(
     const bool is_play = (match.mode == game::MatchMode::Play);
     const bool sandbox = match.active && is_play && match.launch.players.size() <= 1;
     if (match.active && status.empty()) {
-        if (is_play && match.launch.players.size() > 1 && !match.sim.world.match_started) {
+        if (match.sim.world.handshake_rejected) {
+            status = (match.mode == game::MatchMode::SpectatorLive)
+                ? "Spectate rejected"
+                : "Connection rejected";
+        } else if (is_play && match.launch.players.size() > 1 && !match.sim.world.match_started) {
             status = "Waiting for peers...";
         } else if (match.mode == game::MatchMode::SpectatorLive && !match.sim.world.match_started) {
             status = "Connecting...";
@@ -128,7 +139,7 @@ void sync_match_ui(
     pb.mode       = static_cast<int>(match.mode);
     pb.paused     = match.paused;
     pb.speed_x100 = static_cast<int>(std::lround(match.playback_speed * 100.0f));
-    pb.can_save   = match.active && (match.mode == game::MatchMode::Play || match.mode == game::MatchMode::Scenario);
+    pb.can_save   = can_save_replay(match);
     pb.pov        = spectator_pov;
 
     rts::ui_sync_match(ui, match.active, status, units, armed_unit_id,
@@ -140,27 +151,24 @@ std::string format_perf_text(const game::MatchSession& match, double fps, uint32
     if (match.mode == game::MatchMode::Replay)   mode_str = "Replay";
     if (match.mode == game::MatchMode::Scenario) mode_str = "Scenario";
 
-    const uint32_t cur_tick = match.sim.world.current_tick;
     char buf[192];
-    if (match.mode == game::MatchMode::Replay) {
-        const uint32_t total = match.replay_player.data.header.total_ticks;
-        std::snprintf(buf, sizeof(buf),
-                      "%s | %.0f FPS | Tick %.1fms (Sen %.1fms) | %uu | T %u/%u | t=%u/%u%s",
-                      mode_str, fps, match.perf.avg_tick_ms, match.perf.last_sensor_ms,
-                      match.perf.unit_count, match.perf.tracks_t0, match.perf.tracks_t1,
-                      cur_tick, total, match.replay_player.finished ? " [END]" : "");
-    } else if (match.mode == game::MatchMode::Scenario && scenario_duration > 0) {
-        std::snprintf(buf, sizeof(buf),
-                      "%s | %.0f FPS | Tick %.1fms (Sen %.1fms) | %uu | T %u/%u | t=%u/%u",
-                      mode_str, fps, match.perf.avg_tick_ms, match.perf.last_sensor_ms,
-                      match.perf.unit_count, match.perf.tracks_t0, match.perf.tracks_t1,
-                      cur_tick, scenario_duration);
-    } else {
-        std::snprintf(buf, sizeof(buf),
-                      "%s | %.0f FPS | Tick %.1fms (Sen %.1fms) | %uu | T %u/%u | t=%u",
-                      mode_str, fps, match.perf.avg_tick_ms, match.perf.last_sensor_ms,
-                      match.perf.unit_count, match.perf.tracks_t0, match.perf.tracks_t1,
-                      cur_tick);
+    int n = std::snprintf(buf, sizeof(buf),
+                          "%s | %.0f FPS | Tick %.1fms (Sen %.1fms) | %uu | T %u/%u | t=%u",
+                          mode_str, fps, match.perf.avg_tick_ms, match.perf.last_sensor_ms,
+                          match.perf.unit_count, match.perf.tracks_t0, match.perf.tracks_t1,
+                          match.sim.world.current_tick);
+    if (n < 0) return {};
+    size_t pos = std::min<size_t>(static_cast<size_t>(n), sizeof(buf) - 1);
+
+    const uint32_t total = (match.mode == game::MatchMode::Replay)
+        ? match.replay_player.data.header.total_ticks
+        : ((match.mode == game::MatchMode::Scenario) ? scenario_duration : 0u);
+    if (total > 0 && pos < sizeof(buf) - 1) {
+        int m = std::snprintf(buf + pos, sizeof(buf) - pos, "/%u", total);
+        if (m > 0) pos = std::min<size_t>(pos + static_cast<size_t>(m), sizeof(buf) - 1);
+    }
+    if (match.mode == game::MatchMode::Replay && match.replay_player.finished && pos < sizeof(buf) - 1) {
+        std::snprintf(buf + pos, sizeof(buf) - pos, " [END]");
     }
     return buf;
 }
@@ -337,8 +345,10 @@ int main() {
     int                armed_deploy_unit = -1;
     uint8_t            active_team       = 0;
     bool               reveal_all_debug  = false;
-    double             lobby_flush_timer = 0.0;
-    bool               prev_match_ready  = false;
+    double             lobby_flush_timer   = 0.0;
+    bool               prev_match_ready    = false;
+    bool               prev_match_rejected = false;
+    bool               prev_can_save       = false;
 
     HeightMapAsset terrain_map{};
     bool           has_terrain = false;
@@ -413,13 +423,17 @@ int main() {
     };
 
     auto finalize_match_start = [&]() {
+        model_viewer.active       = false;
+        renderer.ui.editor_active = false;
         selected.clear();
         air_units.clear();
-        armed_deploy_unit = -1;
+        armed_deploy_unit   = -1;
         save_status_text.clear();
-        save_status_timer = 0.0;
-        perf_ui_timer     = 1.0;
-        prev_match_ready  = match.sim.world.match_started;
+        save_status_timer   = 0.0;
+        perf_ui_timer       = 1.0;
+        prev_match_ready    = match.sim.world.match_started;
+        prev_match_rejected = match.sim.world.handshake_rejected;
+        prev_can_save       = can_save_replay(match);
         ui_set_menu_open(&renderer.ui, false);
         sync_match();
     };
@@ -442,6 +456,8 @@ int main() {
         save_status_text.clear();
         save_status_timer        = 0.0;
         prev_match_ready         = false;
+        prev_match_rejected      = false;
+        prev_can_save            = false;
         sync_match();
         ui_set_menu_open(&renderer.ui, true);
         ui_set_screen(&renderer.ui, 0);
@@ -552,7 +568,7 @@ int main() {
         finalize_match_start();
     };
 
-    auto begin_spectator = [&](const std::string& host_ip, uint16_t port) {
+    auto begin_spectator = [&](const std::string& host_ip, uint16_t lobby_port) {
         std::string map_name = "moon_imbrium";
         if (!lobby.map_name.empty()) {
             map_name = lobby.map_name;
@@ -567,8 +583,10 @@ int main() {
             return;
         }
 
+        // Lobby hosts the match RelayServer on lobby_port + 1.
+        const uint16_t match_port = static_cast<uint16_t>(lobby_port + 1);
         std::string err;
-        if (!game::game_match_start_spectator(&match, host_ip, port, map_name, &terrain_map,
+        if (!game::game_match_start_spectator(&match, host_ip, match_port, map_name, &terrain_map,
                                               unit_mesh_ids, trim_id, &err)) {
             clear_terrain();
             lobby.status_text = "Spectate failed: " + err;
@@ -587,9 +605,7 @@ int main() {
     };
 
     auto save_current_replay = [&]() {
-        if (!match.active || (match.mode != game::MatchMode::Play && match.mode != game::MatchMode::Scenario)) {
-            return;
-        }
+        if (!can_save_replay(match)) return;
         std::error_code ec;
         std::filesystem::create_directories(replays_dir, ec);
 
@@ -1056,7 +1072,10 @@ int main() {
                             } else if (a.index > 0) {
                                 target = match.sim.world.current_tick + static_cast<uint32_t>(a.index);
                             }
-                            game::game_match_seek_replay(&match, target);
+                            if (!game::game_match_seek_replay(&match, target)) {
+                                end_match();
+                                break;
+                            }
                             selected.clear();
                             perf_ui_timer = 1.0;
                             sync_match();
@@ -1104,8 +1123,13 @@ int main() {
 
         if (match.active) {
             game::game_match_step(&match, dt);
-            if (match.sim.world.match_started != prev_match_ready) {
-                prev_match_ready = match.sim.world.match_started;
+            const bool cur_can_save = can_save_replay(match);
+            if (match.sim.world.match_started != prev_match_ready ||
+                match.sim.world.handshake_rejected != prev_match_rejected ||
+                cur_can_save != prev_can_save) {
+                prev_match_ready    = match.sim.world.match_started;
+                prev_match_rejected = match.sim.world.handshake_rejected;
+                prev_can_save       = cur_can_save;
                 sync_match();
             }
             if (match.mode != game::MatchMode::Play) {

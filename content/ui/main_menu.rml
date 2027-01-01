@@ -268,7 +268,7 @@
         <button class="compact" data-if="match_mode == 2" data-event-click="match_seek_replay(0)">Rewind</button>
         <button class="compact" data-if="match_mode == 2" data-event-click="match_seek_replay(-100)">-100t</button>
         <button class="compact" data-if="match_mode == 2" data-event-click="match_seek_replay(100)">+100t</button>
-        <button class="compact" data-if="match_mode == 3 &amp;&amp; match_can_save" data-event-click="match_save_replay()">Save</button>
+        <button class="compact" data-if="match_can_save" data-event-click="match_save_replay()">Save</button>
         <button class="compact" data-class-active="match_pov != 0" data-event-click="match_cycle_pov()">{{ match_pov_label }}</button>
         <span class="info" data-if="match_status != ''">{{ match_status }}</span>
     </div>

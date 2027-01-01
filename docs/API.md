@@ -121,12 +121,12 @@
 
 ## sim/replay.h
 
-- `kReplayMagic` (`"RPLY"`), `kReplayVersion` (`1`)
+- `kReplayMagic` (`"RPLY"`), `kReplayVersion` (`1`), `kReplayMaxBatches`, `kReplayMaxCmdsPerTick`
 - `ReplayHeader`: `{ map_name[64], initial_seed, tick_rate_hz, total_ticks, schema_hash, player_count }` (96 bytes, trivially copyable)
 - `ReplayTickBatch`: `{ tick, cmds }`
 - `ReplayData`: `{ header, batches }`
 - `ReplayRecorder`: `{ data, last_tick, has_recorded, active }`
-- `ReplayPlayer`: `{ data, cursor, paused, speed, finished }`
+- `ReplayPlayer`: `{ data, cursor, finished }`
 - `replay_header_set_map(ReplayHeader*, std::string_view map_name) -> void`
 - `replay_recorder_begin(ReplayRecorder*, const ReplayHeader&) -> void`: initializes recorder state
 - `replay_recorder_record_tick(ReplayRecorder*, lockstep::Tick, std::span<const lockstep::CmdPacket>) -> void`: appends non-empty tick command batch and advances `total_ticks`
