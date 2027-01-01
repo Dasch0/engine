@@ -60,7 +60,7 @@ bool settings_load(const std::string& path, GraphicsSettings* out) {
         else if (k == "shadows")       out->shadows = static_cast<ShadowQuality>(std::clamp(std::atoi(v.c_str()), 0, 3));
         else if (k == "render_detail") out->render_detail = static_cast<RenderDetail>(std::clamp(std::atoi(v.c_str()), 0, 3));
         else if (k == "ao_enabled")     out->ao_enabled = (std::atoi(v.c_str()) != 0);
-        else if (k == "terrain_mode")   out->terrain_mode = static_cast<TerrainShadeMode>(std::clamp(std::atoi(v.c_str()), 0, 1));
+        else if (k == "terrain_mode")   out->terrain_mode = static_cast<TerrainShadeMode>(std::clamp(std::atoi(v.c_str()), 0, 2));
     }
     return true;
 }

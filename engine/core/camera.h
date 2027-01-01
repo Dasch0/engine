@@ -49,7 +49,7 @@ struct RtsCamera {
         world_half_x = world_w_m * 0.5;
         world_half_z = world_d_m * 0.5;
         max_dist     = std::max(world_w_m, world_d_m) * 1.45;
-        min_dist     = std::clamp(std::min(world_w_m, world_d_m) * 0.000015, 20.0, 120.0);
+        min_dist     = 3.0;
     }
 
     double auto_pitch(double dist) const {
@@ -84,11 +84,11 @@ struct RtsCamera {
         eye_z = cur_z + cur_dist * cp * std::cos(cur_yaw);
 
         double ground = sample_h(eye_x, eye_z);
-        double min_clear = std::max(8.0, cur_dist * 0.025);
+        double min_clear = std::max(1.2, cur_dist * 0.025);
         if (eye_y < ground + min_clear) eye_y = ground + min_clear;
-        eye_alt_agl = std::max(1.0, eye_y - ground);
+        eye_alt_agl = std::max(0.5, eye_y - ground);
 
-        znear = static_cast<float>(std::clamp(eye_alt_agl * 0.015, 0.5, 8000.0));
+        znear = static_cast<float>(std::clamp(eye_alt_agl * 0.015, 0.15, 8000.0));
         zfar  = static_cast<float>(std::max(cur_dist * 18.0, static_cast<double>(znear) * 4000.0));
     }
 

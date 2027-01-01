@@ -10,6 +10,15 @@ using namespace Diligent;
 
 namespace {
 
+constexpr int    kTerrainFbmOctaves     = 24;
+constexpr double kTerrainFbmBaseLen     = 4096.0; // ~4.1 km down to ~0.9 mm across 24 octaves
+constexpr double kTerrainFbmLac         = 1.95;
+constexpr double kTerrainFbmPeriod      = 4096.0;
+
+constexpr int    kTerrainCraterScales   = 7;
+constexpr double kTerrainCraterBaseLen  = 14.0;   // Small/micro craters (~14 m cells down to ~8 cm cells)
+constexpr double kTerrainCraterLac      = 2.35;
+
 struct TerrainCB {
     float4x4 view_proj;
     float4x4 light_vp;
@@ -20,6 +29,10 @@ struct TerrainCB {
     float4   screen_params;
     float4   bc4_params;
     float4   bc4_info;
+    float4   fbm_phase[kTerrainFbmOctaves];       // xy = frac(rot(cam)/L), zw = floor(rot(cam)/L) mod 4096
+    float4   fbm_basis[kTerrainFbmOctaves];       // xy = (cos, sin), z = L_m, w = 1/L_m
+    float4   crater_phase[kTerrainCraterScales];  // xy = frac(rot(cam)/L), zw = floor(rot(cam)/L) mod 4096
+    float4   crater_basis[kTerrainCraterScales];  // xy = (cos, sin), z = L_m, w = 1/L_m
 };
 
 struct Frustum {
@@ -516,6 +529,35 @@ void terrain_prepare(
         has_bc4 && t->map->bc4.header.mip_levels > 0 ? static_cast<float>(t->map->bc4.header.mip_levels - 1u) : 0.0f,
         0.0f
     };
+
+    // Precompute double-precision wrapped lattice phase per octave/scale so mm features never lose float32 precision
+    auto fill_scales = [&](float4* phase_out, float4* basis_out, int count, double base_len, double lac, double angle_off) {
+        double oct_len = base_len;
+        for (int k = 0; k < count; ++k) {
+            double theta = angle_off + static_cast<double>(k) * 2.399963229728653;
+            double ck    = std::cos(theta);
+            double sk    = std::sin(theta);
+            double inv_l = 1.0 / oct_len;
+            double u     = (cam_x * ck - cam_z * sk) * inv_l;
+            double v     = (cam_x * sk + cam_z * ck) * inv_l;
+            double iu    = std::floor(u);
+            double iv    = std::floor(v);
+            double wu    = iu - std::floor(iu / kTerrainFbmPeriod) * kTerrainFbmPeriod;
+            double wv    = iv - std::floor(iv / kTerrainFbmPeriod) * kTerrainFbmPeriod;
+
+            phase_out[k] = float4{
+                static_cast<float>(u - iu), static_cast<float>(v - iv),
+                static_cast<float>(wu),     static_cast<float>(wv)
+            };
+            basis_out[k] = float4{
+                static_cast<float>(ck),      static_cast<float>(sk),
+                static_cast<float>(oct_len), static_cast<float>(inv_l)
+            };
+            oct_len /= lac;
+        }
+    };
+    fill_scales(cb->fbm_phase,    cb->fbm_basis,    kTerrainFbmOctaves,   kTerrainFbmBaseLen,    kTerrainFbmLac,    0.0);
+    fill_scales(cb->crater_phase, cb->crater_basis, kTerrainCraterScales, kTerrainCraterBaseLen, kTerrainCraterLac, 0.73);
 }
 
 void terrain_draw_prepass(TerrainRenderer* t, GpuContext* gpu) {

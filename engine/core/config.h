@@ -26,8 +26,9 @@ enum class RenderDetail : uint8_t {
 };
 
 enum class TerrainShadeMode : uint8_t {
-    ClayPbr   = 0,
-    Heightmap = 1,
+    ClayPbr     = 0,
+    Heightmap   = 1,
+    ClayPbrFlat = 2,
 };
 
 struct GraphicsSettings {

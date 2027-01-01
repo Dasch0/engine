@@ -8,6 +8,10 @@ cbuffer TerrainCB {
     float4             g_screen_params; // x = 1/fb_w, y = 1/fb_h, z = shadow_texel, w = inset_count
     float4             g_bc4_params;    // x = grid_x, y = grid_z, z = tile_size, w = gutter
     float4             g_bc4_info;      // x = enabled (0/1), y = eff_cell_m, z = max_mip, w = 0
+    float4             g_fbm_phase[24];    // xy = frac(rot(cam)/L), zw = floor(rot(cam)/L) mod 4096
+    float4             g_fbm_basis[24];    // xy = (cos, sin), z = L_m, w = 1/L_m
+    float4             g_crater_phase[7];  // xy = frac(rot(cam)/L), zw = floor(rot(cam)/L) mod 4096
+    float4             g_crater_basis[7];  // xy = (cos, sin), z = L_m, w = 1/L_m
 };
 
 struct HeightPatch {
@@ -53,6 +57,268 @@ struct PSInput {
 };
 
 static const float PI = 3.14159265359;
+
+uint hash_cell_u32(int2 cell, uint seed) {
+    uint x = uint(cell.x & 4095);
+    uint y = uint(cell.y & 4095);
+    uint h = x * 374761393u + y * 668265263u + seed * 1442695041u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return h ^ (h >> 16u);
+}
+
+float4 hash_cell_f4(int2 cell, uint seed) {
+    uint h0 = hash_cell_u32(cell, seed);
+    uint h1 = hash_cell_u32(cell, seed + 1013u);
+    return float4(
+        float(h0 & 65535u) * (1.0 / 65536.0),
+        float(h0 >> 16u)   * (1.0 / 65536.0),
+        float(h1 & 65535u) * (1.0 / 65536.0),
+        float(h1 >> 16u)   * (1.0 / 65536.0)
+    );
+}
+
+static const float2 kGrad16[16] = {
+    float2( 1.000000,  0.000000), float2( 0.923880,  0.382683),
+    float2( 0.707107,  0.707107), float2( 0.382683,  0.923880),
+    float2( 0.000000,  1.000000), float2(-0.382683,  0.923880),
+    float2(-0.707107,  0.707107), float2(-0.923880,  0.382683),
+    float2(-1.000000,  0.000000), float2(-0.923880, -0.382683),
+    float2(-0.707107, -0.707107), float2(-0.382683, -0.923880),
+    float2( 0.000000, -1.000000), float2( 0.382683, -0.923880),
+    float2( 0.707107, -0.707107), float2( 0.923880, -0.382683),
+};
+
+float2 hash_grad2(int2 cell, uint seed) {
+    return kGrad16[hash_cell_u32(cell, seed) & 15u];
+}
+
+// Analytical C2 Perlin gradient noise: returns (value, dval/du, dval/dv)
+float3 grad_noise_2d(int2 cell, float2 f, uint seed) {
+    float2 g00 = hash_grad2(cell + int2(0, 0), seed);
+    float2 g10 = hash_grad2(cell + int2(1, 0), seed);
+    float2 g01 = hash_grad2(cell + int2(0, 1), seed);
+    float2 g11 = hash_grad2(cell + int2(1, 1), seed);
+
+    float v00 = dot(g00, f - float2(0.0, 0.0));
+    float v10 = dot(g10, f - float2(1.0, 0.0));
+    float v01 = dot(g01, f - float2(0.0, 1.0));
+    float v11 = dot(g11, f - float2(1.0, 1.0));
+
+    float2 u  = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    float2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+
+    float  k0  = v10 - v00;
+    float  k1  = v01 - v00;
+    float  k2  = v00 - v10 - v01 + v11;
+    float  val = v00 + k0 * u.x + k1 * u.y + k2 * u.x * u.y;
+
+    float2 g_lerp = g00 + (g10 - g00) * u.x + (g01 - g00) * u.y + (g00 - g10 - g01 + g11) * (u.x * u.y);
+    float2 dval   = g_lerp + du * float2(k0 + k2 * u.y, k1 + k2 * u.x);
+    return float3(val, dval.x, dval.y);
+}
+
+// 24-octave multi-scale FBM (~4.1 km down to ~0.9 mm) with Nyquist band-limiting and slope-aware rock shaping
+void eval_fbm24_detail(
+    float2 rel_xz, float foot_m, float base_slope,
+    out float2 out_grad, out float out_val)
+{
+    float2 grad_sum  = float2(0.0, 0.0);
+    float  val_sum   = 0.0;
+    float  val_wsum  = 0.0;
+    float  rock_mask = smoothstep(0.14, 0.58, base_slope);
+
+    for (int k = 0; k < 24; ++k) {
+        float4 basis = g_fbm_basis[k];
+        float  L     = basis.z;
+        // Stop once octave wavelength falls below screen-space Nyquist cutoff
+        if (L < foot_m * 1.8) break;
+
+        float nyq = smoothstep(foot_m * 1.8, foot_m * 5.0, L);
+
+        float2 cs      = basis.xy;
+        float2 rot_rel = float2(rel_xz.x * cs.x - rel_xz.y * cs.y,
+                                rel_xz.x * cs.y + rel_xz.y * cs.x);
+        float2 p       = rot_rel * basis.w + g_fbm_phase[k].xy;
+        float2 pi      = floor(p);
+        float2 f       = p - pi;
+        int2   cell    = (int2(pi) + int2(g_fbm_phase[k].zw)) & 4095;
+
+        float3 nd = grad_noise_2d(cell, f, uint(k * 73 + 17));
+        float  n  = nd.x;
+        float2 dg = nd.yz;
+
+        // Blend subtle ridged rock fracture derivative on steeper slopes
+        float  r_val  = 1.0 - sqrt(n * n + 0.03);
+        float2 r_grad = -(n / sqrt(n * n + 0.03)) * dg;
+        float  r_mix  = rock_mask * 0.42;
+        float  s_val  = lerp(n, (r_val - 0.55) * 1.4, r_mix);
+        float2 s_grad = lerp(dg, r_grad, r_mix);
+
+        // Restrain macro octaves so real heightmap topography stays dominant; ramp micro-relief into meso/mm scales
+        float fine_t    = saturate(float(k) / 14.0);
+        float slope_amp = lerp(0.032, 0.135, fine_t) * lerp(0.85, 1.35, rock_mask);
+
+        // Multifractal damping: calm dusty hollows, crisp rocky ridges
+        float erode = 1.0 / (1.0 + 0.55 * dot(grad_sum, grad_sum));
+        float w     = nyq * slope_amp * erode;
+
+        float2 wgrad = float2(s_grad.x * cs.x + s_grad.y * cs.y,
+                             -s_grad.x * cs.y + s_grad.y * cs.x);
+        grad_sum += wgrad * w;
+
+        float vw = nyq * (0.4 + 0.6 * fine_t);
+        val_sum  += s_val * vw;
+        val_wsum += vw;
+    }
+
+    out_grad = grad_sum;
+    out_val  = (val_wsum > 1e-4) ? (val_sum / val_wsum) : 0.0;
+}
+
+// Small/micro analytic impact craters (~14 m cells down to ~8 cm cells) with bowl cavity + raised rim derivatives
+void eval_analytic_craters(
+    float2 rel_xz, float foot_m, float base_slope,
+    out float2 out_grad, out float out_tone)
+{
+    float2 grad_sum  = float2(0.0, 0.0);
+    float  tone_sum  = 0.0;
+    // Craters slump away on steep cliffs, staying crisp on plains and gentle slopes
+    float  flat_mask = 1.0 / (1.0 + 1.8 * base_slope * base_slope);
+
+    for (int s = 0; s < 7; ++s) {
+        float4 basis = g_crater_basis[s];
+        float  L     = basis.z;
+        if (L < foot_m * 3.5) break;
+
+        float nyq = smoothstep(foot_m * 3.5, foot_m * 9.5, L);
+
+        float2 cs      = basis.xy;
+        float2 rot_rel = float2(rel_xz.x * cs.x - rel_xz.y * cs.y,
+                                rel_xz.x * cs.y + rel_xz.y * cs.x);
+        float2 p       = rot_rel * basis.w + g_crater_phase[s].xy;
+        float2 pi      = floor(p);
+        float2 f       = p - pi;
+        int2   bcell   = int2(pi) + int2(g_crater_phase[s].zw);
+
+        float scale_amp = lerp(0.55, 0.90, saturate(float(s) / 5.0)) * nyq * flat_mask;
+
+        float2 s_grad = float2(0.0, 0.0);
+        float  s_tone = 0.0;
+
+        // Since jitter is in [0.16, 0.84] and max_r <= 0.62 < 0.66, only the 2x2 nearest cells can overlap f
+        int ox0 = (f.x < 0.5) ? -1 : 0;
+        int oz0 = (f.y < 0.5) ? -1 : 0;
+
+        for (int dz = 0; dz <= 1; ++dz) {
+            int oz = oz0 + dz;
+            for (int dx = 0; dx <= 1; ++dx) {
+                int    ox = ox0 + dx;
+                int2   c  = bcell + int2(ox, oz);
+                float4 r0 = hash_cell_f4(c, uint(s * 131 + 31));
+                if (r0.z > 0.46) continue; // ~46% cell occupancy for irregular scatter
+
+                float2 center = float2(float(ox), float(oz)) + float2(0.16, 0.16) + r0.xy * 0.68;
+                float  rad    = lerp(0.16, 0.42, r0.w);
+                float2 d      = f - center;
+                float  r2     = dot(d, d);
+                float  max_r  = rad * 1.48;
+                if (r2 >= max_r * max_r) continue;
+
+                float  fresh  = 0.45 + 0.55 * float(hash_cell_u32(c, uint(s * 131 + 97)) & 65535u) * (1.0 / 65536.0);
+                float  r      = sqrt(max(r2, 1e-8));
+                float  u      = r / rad;
+
+                float h_bowl  = 0.24 * rad * fresh;
+                float h_rim   = 0.075 * rad * fresh;
+                float w_rim   = 0.20;
+
+                float dh_du = 0.0;
+                if (u < 1.0) {
+                    float om = 1.0 - u * u;
+                    dh_du += 4.0 * h_bowl * u * om;
+                }
+
+                float tr   = (u - 1.0) / w_rim;
+                float rim  = h_rim * exp(-tr * tr);
+                float drim = (-2.0 * tr / w_rim) * rim;
+
+                float env  = 1.0 - smoothstep(1.16, 1.48, u);
+                float denv = (u > 1.16 && u < 1.48)
+                    ? (-6.0 * ((u - 1.16) / 0.32) * (1.0 - (u - 1.16) / 0.32) / 0.32)
+                    : 0.0;
+                dh_du += drim * env + rim * denv;
+
+                float2 dg = (dh_du / rad) * (d / r);
+                s_grad += dg;
+
+                float bowl_dark = (u < 0.92) ? (-0.10 * fresh * (1.0 - u * u)) : 0.0;
+                float rim_light = 0.14 * fresh * exp(-tr * tr) * env;
+                s_tone += (bowl_dark + rim_light) * nyq * flat_mask;
+            }
+        }
+
+        float2 wgrad = float2(s_grad.x * cs.x + s_grad.y * cs.y,
+                             -s_grad.x * cs.y + s_grad.y * cs.x);
+        grad_sum += wgrad * scale_amp;
+        tone_sum += s_tone;
+    }
+
+    out_grad = grad_sum;
+    out_tone = clamp(tone_sum, -0.18, 0.18);
+}
+
+// Lightweight scalar crater heightfield in meters (2x2 exact window, top 3 visible scales) for fast POM & self-shadowing
+float eval_pom_crater_height_m(float2 rel_xz, float foot_m, float flat_mask) {
+    float h = 0.0;
+    int   active = 0;
+
+    for (int s = 0; s < 6; ++s) {
+        float4 basis = g_crater_basis[s];
+        float  L     = basis.z;
+        if (L < foot_m * 5.0) break;
+        if (active >= 3) break;
+        ++active;
+
+        float  nyq   = smoothstep(foot_m * 5.0, foot_m * 11.0, L);
+        float2 cs    = basis.xy;
+        float2 rr    = float2(rel_xz.x * cs.x - rel_xz.y * cs.y, rel_xz.x * cs.y + rel_xz.y * cs.x);
+        float2 p     = rr * basis.w + g_crater_phase[s].xy;
+        float2 pi    = floor(p);
+        float2 f     = p - pi;
+        int2   bcell = int2(pi) + int2(g_crater_phase[s].zw);
+
+        int ox0 = (f.x < 0.5) ? -1 : 0;
+        int oz0 = (f.y < 0.5) ? -1 : 0;
+        for (int dz = 0; dz <= 1; ++dz) {
+            int oz = oz0 + dz;
+            for (int dx = 0; dx <= 1; ++dx) {
+                int    ox = ox0 + dx;
+                int2   c  = bcell + int2(ox, oz);
+                float4 r0 = hash_cell_f4(c, uint(s * 131 + 31));
+                if (r0.z > 0.46) continue;
+
+                float2 center = float2(float(ox), float(oz)) + float2(0.16, 0.16) + r0.xy * 0.68;
+                float  rad    = lerp(0.16, 0.42, r0.w);
+                float2 d      = f - center;
+                float  r2     = dot(d, d);
+                float  max_r  = rad * 1.48;
+                if (r2 >= max_r * max_r) continue;
+
+                float fresh = 0.45 + 0.55 * float(hash_cell_u32(c, uint(s * 131 + 97)) & 65535u) * (1.0 / 65536.0);
+                float u     = sqrt(max(r2, 1e-8)) / rad;
+                float sc_m  = min(rad * L, 0.75) * fresh * nyq * flat_mask;
+
+                float bowl  = (u < 1.0) ? (-0.24 * (1.0 - u * u) * (1.0 - u * u)) : 0.0;
+                float tr    = (u - 1.0) / 0.20;
+                float env   = 1.0 - smoothstep(1.16, 1.48, u);
+                float rim   = 0.075 * exp(-tr * tr) * env;
+                h += (bowl + rim) * sc_m;
+            }
+        }
+    }
+
+    return clamp(h, -0.22, 0.10);
+}
 
 float sample_base_h01(float2 uv) {
     float2 dim = g_map_res.xy;
@@ -385,35 +651,127 @@ float4 PSMain(in PSInput pin) : SV_Target0 {
     }
 
     float  hC     = saturate((ry - g_height_rel.x) / max(g_height_rel.y, 1.0));
-    float3 N      = normalize(float3(-grad.x, 1.0, -grad.y));
+    int    mode   = (int)(g_params.x + 0.5);
+
+    float3 N_geo  = normalize(float3(-grad.x, 1.0, -grad.y));
     float3 V      = normalize(-pin.rel_pos);
     float3 L      = normalize(g_light_dir.xyz);
     float3 L_fill = normalize(float3(-L.x, 0.45, -L.z));
-    float  hemi   = N.y * 0.5 + 0.5;
+
+    float2 det_grad     = float2(0.0, 0.0);
+    float  det_val      = 0.0;
+    float  cr_tone      = 0.0;
+    float  micro_shadow = 1.0;
+    float  micro_ao     = 1.0;
+
+    if (mode == 0) {
+        float  foot_safe  = max(foot_m, 1e-4);
+        float  base_slope = length(grad);
+        float  flat_mask  = 1.0 / (1.0 + 1.8 * base_slope * base_slope);
+        float  dist_m     = length(pin.rel_pos);
+        float2 sample_xz  = pin.rel_pos.xz;
+
+        // Close-range world-space crater POM + rim self-shadowing (zero cost beyond 52 m)
+        float pom_w = (1.0 - smoothstep(16.0, 52.0, dist_m)) * smoothstep(0.14, 0.40, saturate(dot(N_geo, V))) * flat_mask;
+        if (pom_w > 0.02) {
+            float  h_top =  0.10 * pom_w;
+            float  h_bot = -0.22 * pom_w;
+            float3 D     = -V;
+            float  denom = max(dot(grad, D.xz) - D.y, 0.28);
+            float2 step_xz_per_m = D.xz / denom;
+
+            int    n_steps  = clamp((int)lerp(4.0, 8.0, pom_w), 4, 8);
+            float  dh       = (h_top - h_bot) / float(n_steps);
+            float  h_cur    = h_top;
+            float2 xz_cur   = pin.rel_pos.xz - step_xz_per_m * h_top;
+            float  h_prev   = h_cur;
+            float2 xz_prev  = xz_cur;
+            float  hit_h    = 0.0;
+            bool   hit      = false;
+
+            for (int i = 0; i <= n_steps; ++i) {
+                float hm = eval_pom_crater_height_m(xz_cur, foot_safe, flat_mask) * pom_w;
+                if (hm >= h_cur) {
+                    hit   = true;
+                    hit_h = hm;
+                    break;
+                }
+                h_prev  = h_cur;
+                xz_prev = xz_cur;
+                h_cur  -= dh;
+                xz_cur += step_xz_per_m * dh;
+            }
+
+            if (hit) {
+                float2 lo_xz = xz_prev, hi_xz = xz_cur;
+                float  lo_h  = h_prev,  hi_h  = h_cur;
+                [unroll]
+                for (int b = 0; b < 3; ++b) {
+                    float2 mid_xz = 0.5 * (lo_xz + hi_xz);
+                    float  mid_h  = 0.5 * (lo_h + hi_h);
+                    float  hm     = eval_pom_crater_height_m(mid_xz, foot_safe, flat_mask) * pom_w;
+                    if (hm >= mid_h) { hi_xz = mid_xz; hi_h = mid_h; hit_h = hm; }
+                    else             { lo_xz = mid_xz; lo_h = mid_h; }
+                }
+                sample_xz = 0.5 * (lo_xz + hi_xz);
+            } else {
+                hit_h = eval_pom_crater_height_m(sample_xz, foot_safe, flat_mask) * pom_w;
+            }
+
+            micro_ao = lerp(1.0, clamp(1.0 + hit_h * 1.6, 0.72, 1.06), pom_w);
+
+            // Fast 3-step self-shadow march toward the sun so crater rims cast crisp bowl shadows
+            float sun_rise = L.y - dot(grad, L.xz);
+            if (sun_rise > 0.04) {
+                float2 sun_xz_per_m = L.xz / max(sun_rise, 0.18);
+                static const float kShDh[3] = { 0.035, 0.10, 0.21 };
+                float sh = 1.0;
+                [unroll]
+                for (int si = 0; si < 3; ++si) {
+                    float sdh = kShDh[si] * pom_w;
+                    float hm  = eval_pom_crater_height_m(sample_xz + sun_xz_per_m * sdh, foot_safe, flat_mask) * pom_w;
+                    float occ = hm - (hit_h + sdh);
+                    sh = min(sh, 1.0 - saturate(occ * 16.0));
+                }
+                micro_shadow = lerp(1.0, lerp(0.24, 1.0, sh), pom_w);
+            }
+        }
+
+        float2 fbm_grad, cr_grad;
+        eval_fbm24_detail(sample_xz, foot_safe, base_slope, fbm_grad, det_val);
+        eval_analytic_craters(sample_xz, foot_safe, base_slope, cr_grad, cr_tone);
+        det_grad = fbm_grad + cr_grad;
+    }
+
+    float3 N    = normalize(float3(-(grad.x + det_grad.x), 1.0, -(grad.y + det_grad.y)));
+    float  hemi = N.y * 0.5 + 0.5;
 
     int smode = (int)(g_params.y + 0.5);
     float shadow = 1.0;
-    if (smode == 1)      shadow = sample_shadow_classic(pin.rel_pos, N, L);
-    else if (smode == 2) shadow = sample_shadow_vsm(pin.rel_pos, N, L);
+    if (smode == 1)      shadow = sample_shadow_classic(pin.rel_pos, N_geo, L);
+    else if (smode == 2) shadow = sample_shadow_vsm(pin.rel_pos, N_geo, L);
     if (g_light_dir.w > 0.5) shadow *= sample_shadow_volumetric(pin.rel_pos);
+    shadow *= micro_shadow;
 
     float ao = (g_params.z > 0.5)
         ? g_ssao_map.SampleLevel(g_linear_clamp, pin.sv_pos.xy * g_screen_params.xy, 0.0)
         : 1.0;
+    ao *= micro_ao;
 
-    int mode = (int)(g_params.x + 0.5);
     float3 color;
 
     if (mode == 1) {
         float3 ramp  = hypsometric_ramp(hC);
-        float  ndotl = saturate(dot(N, L));
-        float  fill  = saturate(dot(N, L_fill));
+        float  ndotl = saturate(dot(N_geo, L));
+        float  fill  = saturate(dot(N_geo, L_fill));
         color = ramp * ((0.18 + 1.45 * ndotl * shadow + 0.08 * fill) * ao);
     } else {
-        float3 clay = lerp(float3(0.18, 0.17, 0.16), float3(0.44, 0.41, 0.38), hC);
-        float3 key  = eval_clay_pbr(N, V, L, clay, 0.88) * float3(3.6, 3.4, 3.1) * shadow;
-        float3 fill = eval_clay_pbr(N, V, L_fill, clay, 0.88) * float3(0.42, 0.52, 0.68) * ao;
-        float3 amb  = lerp(float3(0.035, 0.038, 0.048), float3(0.10, 0.115, 0.14), hemi) * clay * ao;
+        float  tone  = (mode == 0) ? clamp(1.0 + det_val * 0.20 + cr_tone, 0.74, 1.26) : 1.0;
+        float  rough = (mode == 0) ? clamp(0.89 - det_val * 0.08, 0.78, 0.96) : 0.88;
+        float3 clay  = lerp(float3(0.18, 0.17, 0.16), float3(0.44, 0.41, 0.38), hC) * tone;
+        float3 key   = eval_clay_pbr(N, V, L, clay, rough) * float3(3.6, 3.4, 3.1) * shadow;
+        float3 fill  = eval_clay_pbr(N, V, L_fill, clay, rough) * float3(0.42, 0.52, 0.68) * ao;
+        float3 amb   = lerp(float3(0.035, 0.038, 0.048), float3(0.10, 0.115, 0.14), hemi) * clay * ao;
         color = key + fill + amb;
     }
 

@@ -734,9 +734,9 @@ int main() {
 
                 if (input_pressed(&input, act_reset)) camera.reset_orbit();
                 if (input_pressed(&input, act_tmode)) {
-                    settings.terrain_mode = (settings.terrain_mode == TerrainShadeMode::ClayPbr)
-                        ? TerrainShadeMode::Heightmap
-                        : TerrainShadeMode::ClayPbr;
+                    if (settings.terrain_mode == TerrainShadeMode::ClayPbr)          settings.terrain_mode = TerrainShadeMode::ClayPbrFlat;
+                    else if (settings.terrain_mode == TerrainShadeMode::ClayPbrFlat) settings.terrain_mode = TerrainShadeMode::Heightmap;
+                    else                                                             settings.terrain_mode = TerrainShadeMode::ClayPbr;
                     settings_save(settings_path, settings);
                 }
                 if (input_pressed(&input, act_sel_all)) {
