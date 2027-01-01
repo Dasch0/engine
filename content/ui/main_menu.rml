@@ -68,6 +68,13 @@
                 </div>
             </div>
 
+            <div class="row">
+                <span>Terrain POM</span>
+                <div class="group">
+                    <button data-class-active="terrain_pom" data-event-click="toggle_pom()">{{ terrain_pom ? 'On' : 'Off' }}</button>
+                </div>
+            </div>
+
             <h2>Controls</h2>
             <div class="row" data-if="capturing">
                 <span>{{ capture_text }}</span>

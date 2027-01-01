@@ -60,6 +60,7 @@ bool settings_load(const std::string& path, GraphicsSettings* out) {
         else if (k == "shadows")       out->shadows = static_cast<ShadowQuality>(std::clamp(std::atoi(v.c_str()), 0, 3));
         else if (k == "render_detail") out->render_detail = static_cast<RenderDetail>(std::clamp(std::atoi(v.c_str()), 0, 3));
         else if (k == "ao_enabled")     out->ao_enabled = (std::atoi(v.c_str()) != 0);
+        else if (k == "terrain_pom")    out->terrain_pom = (std::atoi(v.c_str()) != 0);
         else if (k == "terrain_mode")   out->terrain_mode = static_cast<TerrainShadeMode>(std::clamp(std::atoi(v.c_str()), 0, 2));
     }
     return true;
@@ -74,6 +75,7 @@ bool settings_save(const std::string& path, const GraphicsSettings& s) {
     f << "shadows = "       << static_cast<int>(s.shadows) << "\n";
     f << "render_detail = " << static_cast<int>(s.render_detail) << "\n";
     f << "ao_enabled = "    << (s.ao_enabled ? 1 : 0) << "\n";
+    f << "terrain_pom = "   << (s.terrain_pom ? 1 : 0) << "\n";
     f << "terrain_mode = "  << static_cast<int>(s.terrain_mode) << "\n";
     return true;
 }

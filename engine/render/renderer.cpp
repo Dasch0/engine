@@ -155,7 +155,7 @@ void renderer_render_frame(
             cam.eye_x, cam.eye_y, cam.eye_z,
             vp_rel, light_vp, light_dir, has_vol_shadow,
             settings.terrain_mode, settings.shadows, settings.render_detail,
-            settings.ao_enabled, fb_w, fb_h);
+            settings.ao_enabled, settings.terrain_pom, fb_w, fb_h);
     }
 
     // Pass 0: Depth prepass (terrain + models) feeding VSM page marking, SSAO, volumes, and 3D lines

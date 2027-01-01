@@ -38,6 +38,7 @@ struct GraphicsSettings {
     ShadowQuality    shadows       = ShadowQuality::Vsm8K;
     RenderDetail     render_detail = RenderDetail::High;
     bool             ao_enabled    = true;
+    bool             terrain_pom   = true;
     TerrainShadeMode terrain_mode  = TerrainShadeMode::ClayPbr;
 };
 

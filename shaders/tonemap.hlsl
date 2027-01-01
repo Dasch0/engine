@@ -39,5 +39,9 @@ float4 PSMain(in PSInput pin) : SV_Target0 {
         hdr += sky + float3(1.2, 1.05, 0.88) * sun;
     }
 
-    return float4(aces_filmic(hdr * g_light_dir.w), 1.0);
+    float3 ldr = aces_filmic(hdr * g_light_dir.w);
+    // Triangular IGN dither eliminates 8-bit swapchain contour banding on smooth regolith/sky gradients
+    float  ign = frac(52.9829189 * frac(dot(pin.sv_pos.xy, float2(0.06711056, 0.00583715))));
+    float  tri = (ign < 0.5) ? (sqrt(2.0 * ign) - 1.0) : (1.0 - sqrt(2.0 - 2.0 * ign));
+    return float4(saturate(ldr + tri * (0.75 / 255.0)), 1.0);
 }

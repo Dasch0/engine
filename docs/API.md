@@ -6,7 +6,7 @@
 - `ShadowQuality`: `Off`, `Simple2K`, `Vsm8K`, `Vsm16K`
 - `RenderDetail`: `Low`, `Medium`, `High`, `Ultra`
 - `TerrainShadeMode`: `ClayPbr` (24-oct FBM normal detail), `Heightmap`, `ClayPbrFlat` (bare heightmap)
-- `GraphicsSettings`: `{ width, height, window_mode, shadows, render_detail, ao_enabled, terrain_mode }`
+- `GraphicsSettings`: `{ width, height, window_mode, shadows, render_detail, ao_enabled, terrain_pom, terrain_mode }`
 - `kResolutionPresets[]`, `kResolutionPresetCount`: `{ 1280x720, 1600x900, 1920x1080, 2560x1440, 3840x2160 }`
 - `detail_clod_error_px(RenderDetail) -> float`: pixel error threshold for CLOD DAG cut
 - `detail_terrain_split_mult(RenderDetail) -> float`: CDLOD split distance multiplier

@@ -58,10 +58,14 @@ float PSMain(in PSInput pin) : SV_Target {
     float3 T  = normalize(cross(up, N));
     float3 B  = cross(N, T);
 
+    float  z_dist    = -P.z;
+    float  dist_fade = (1.0 - smoothstep(180.0, 420.0, z_dist)) * (1.0 - smoothstep(0.965, 0.992, dC));
+    if (dist_fade <= 0.001) return 1.0;
+
     // Per-pixel Interleaved Gradient Noise rotation (eliminates banding)
     float rot    = 6.2831853 * frac(52.9829189 * frac(dot(pin.sv_pos.xy, float2(0.06711056, 0.00583715))));
-    float radius = g_ssao_params.x * clamp(-P.z / 95.0, 0.35, 1.8);
-    float bias   = g_ssao_params.y;
+    float radius = g_ssao_params.x * clamp(z_dist / 95.0, 0.35, 1.8);
+    float bias   = g_ssao_params.y + z_dist * 0.00035;
 
     const int kSamples = 16;
     float occ = 0.0;
@@ -95,5 +99,5 @@ float PSMain(in PSInput pin) : SV_Target {
     }
 
     float ao = saturate(1.0 - (occ / float(kSamples)) * g_ssao_params.w);
-    return pow(ao, g_ssao_params.z);
+    return lerp(1.0, pow(ao, g_ssao_params.z), dist_fade);
 }

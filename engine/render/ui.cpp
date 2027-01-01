@@ -301,6 +301,7 @@ struct UiImpl {
     int                      shadow_q      = 2;
     int                      render_detail = 2;
     bool                     ao_enabled    = true;
+    bool                     terrain_pom   = true;
     bool                     capturing     = false;
     Rml::String              capture_text;
     Rml::Vector<UiBindRow>   binds;
@@ -411,6 +412,7 @@ bool ui_init(UiSystem* ui, GpuContext* gpu, GraphicsSettings* settings, InputMap
     c.Bind("shadow_q",        &im->shadow_q);
     c.Bind("render_detail",   &im->render_detail);
     c.Bind("ao_enabled",      &im->ao_enabled);
+    c.Bind("terrain_pom",     &im->terrain_pom);
     c.Bind("capturing",       &im->capturing);
     c.Bind("capture_text",    &im->capture_text);
     c.Bind("binds",           &im->binds);
@@ -509,6 +511,12 @@ bool ui_init(UiSystem* ui, GpuContext* gpu, GraphicsSettings* settings, InputMap
         if (!ui->settings) return;
         ui->settings->ao_enabled = !ui->settings->ao_enabled;
         ui->settings_changed     = true;
+        ui_sync(ui);
+    });
+    c.BindEventCallback("toggle_pom", [ui](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        if (!ui->settings) return;
+        ui->settings->terrain_pom = !ui->settings->terrain_pom;
+        ui->settings_changed      = true;
         ui_sync(ui);
     });
     c.BindEventCallback("start_bind", [ui](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& args) {
@@ -687,6 +695,7 @@ void ui_sync(UiSystem* ui) {
         im->shadow_q      = static_cast<int>(ui->settings->shadows);
         im->render_detail = static_cast<int>(ui->settings->render_detail);
         im->ao_enabled    = ui->settings->ao_enabled;
+        im->terrain_pom   = ui->settings->terrain_pom;
     }
 
     if (ui->input) {

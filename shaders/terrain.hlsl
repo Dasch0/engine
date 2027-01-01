@@ -7,7 +7,7 @@ cbuffer TerrainCB {
     float4             g_params;        // x = shade_mode (0=clay_pbr, 1=heightmap), y = shadow_mode (0..2), z = ssao_on, w = vsm_virtual_pages
     float4             g_screen_params; // x = 1/fb_w, y = 1/fb_h, z = shadow_texel, w = inset_count
     float4             g_bc4_params;    // x = grid_x, y = grid_z, z = tile_size, w = gutter
-    float4             g_bc4_info;      // x = enabled (0/1), y = eff_cell_m, z = max_mip, w = 0
+    float4             g_bc4_info;      // x = enabled (0/1), y = eff_cell_m, z = max_mip, w = pom_enabled (0/1)
     float4             g_fbm_phase[24];    // xy = frac(rot(cam)/L), zw = floor(rot(cam)/L) mod 4096
     float4             g_fbm_basis[24];    // xy = (cos, sin), z = L_m, w = 1/L_m
     float4             g_crater_phase[7];  // xy = frac(rot(cam)/L), zw = floor(rot(cam)/L) mod 4096
@@ -124,16 +124,14 @@ void eval_fbm24_detail(
 {
     float2 grad_sum  = float2(0.0, 0.0);
     float  val_sum   = 0.0;
-    float  val_wsum  = 0.0;
     float  rock_mask = smoothstep(0.14, 0.58, base_slope);
 
     for (int k = 0; k < 24; ++k) {
         float4 basis = g_fbm_basis[k];
         float  L     = basis.z;
-        // Stop once octave wavelength falls below screen-space Nyquist cutoff
-        if (L < foot_m * 1.8) break;
-
-        float nyq = smoothstep(foot_m * 1.8, foot_m * 5.0, L);
+        // Wide 2-octave log-space Nyquist fade eliminates screen-space cutoff bands
+        if (L <= foot_m * 2.0) break;
+        float nyq = smoothstep(0.0, 1.0, log2(L / (foot_m * 2.0)) * 0.50);
 
         float2 cs      = basis.xy;
         float2 rot_rel = float2(rel_xz.x * cs.x - rel_xz.y * cs.y,
@@ -147,11 +145,11 @@ void eval_fbm24_detail(
         float  n  = nd.x;
         float2 dg = nd.yz;
 
-        // Blend subtle ridged rock fracture derivative on steeper slopes
+        // Zero-mean ridged rock fracture blend on steeper slopes so octave drop-out never shifts brightness
         float  r_val  = 1.0 - sqrt(n * n + 0.03);
         float2 r_grad = -(n / sqrt(n * n + 0.03)) * dg;
         float  r_mix  = rock_mask * 0.42;
-        float  s_val  = lerp(n, (r_val - 0.55) * 1.4, r_mix);
+        float  s_val  = lerp(n, (r_val - 0.69) * 1.4, r_mix);
         float2 s_grad = lerp(dg, r_grad, r_mix);
 
         // Restrain macro octaves so real heightmap topography stays dominant; ramp micro-relief into meso/mm scales
@@ -166,13 +164,12 @@ void eval_fbm24_detail(
                              -s_grad.x * cs.y + s_grad.y * cs.x);
         grad_sum += wgrad * w;
 
-        float vw = nyq * (0.4 + 0.6 * fine_t);
-        val_sum  += s_val * vw;
-        val_wsum += vw;
+        // Fixed per-octave tonal weight (no /wsum renormalization) prevents screen-space brightness bands
+        val_sum  += s_val * nyq * lerp(0.10, 0.16, fine_t);
     }
 
     out_grad = grad_sum;
-    out_val  = (val_wsum > 1e-4) ? (val_sum / val_wsum) : 0.0;
+    out_val  = clamp(val_sum, -1.0, 1.0);
 }
 
 // Small/micro analytic impact craters (~14 m cells down to ~8 cm cells) with bowl cavity + raised rim derivatives
@@ -188,9 +185,9 @@ void eval_analytic_craters(
     for (int s = 0; s < 7; ++s) {
         float4 basis = g_crater_basis[s];
         float  L     = basis.z;
-        if (L < foot_m * 3.5) break;
+        if (L <= foot_m * 4.0) break;
 
-        float nyq = smoothstep(foot_m * 3.5, foot_m * 9.5, L);
+        float nyq = smoothstep(0.0, 1.0, log2(L / (foot_m * 4.0)) * 0.55);
 
         float2 cs      = basis.xy;
         float2 rot_rel = float2(rel_xz.x * cs.x - rel_xz.y * cs.y,
@@ -640,9 +637,13 @@ float3 eval_clay_pbr(float3 N, float3 V, float3 L, float3 albedo, float rough) {
 }
 
 float4 PSMain(in PSInput pin) : SV_Target0 {
-    float2 ddx_xz = ddx(pin.rel_pos.xz);
-    float2 ddy_xz = ddy(pin.rel_pos.xz);
-    float  foot_m = max(length(ddx_xz), length(ddy_xz)) * 0.85;
+    float  dist_m   = length(pin.rel_pos);
+    float2 ddx_xz   = ddx(pin.rel_pos.xz);
+    float2 ddy_xz   = ddy(pin.rel_pos.xz);
+    float  foot_ddx = max(length(ddx_xz), length(ddy_xz)) * 0.85;
+    // Analytic pixel footprint avoids 2x2 quad stepping and triangle-edge jumps in procedural band-limiting
+    float  foot_iso = max(dist_m * g_screen_params.y * 0.9326, 1e-4);
+    float  foot_m   = lerp(foot_iso, clamp(foot_ddx, foot_iso, foot_iso * 2.5), 0.35);
 
     float2 grad;
     float  ry = eval_base_ry(pin.map_uv, foot_m, true, grad);
@@ -665,75 +666,76 @@ float4 PSMain(in PSInput pin) : SV_Target0 {
     float  micro_ao     = 1.0;
 
     if (mode == 0) {
-        float  foot_safe  = max(foot_m, 1e-4);
+        float  foot_safe  = max(foot_iso, 1e-4);
         float  base_slope = length(grad);
         float  flat_mask  = 1.0 / (1.0 + 1.8 * base_slope * base_slope);
-        float  dist_m     = length(pin.rel_pos);
         float2 sample_xz  = pin.rel_pos.xz;
 
-        // Close-range world-space crater POM + rim self-shadowing (zero cost beyond 52 m)
-        float pom_w = (1.0 - smoothstep(16.0, 52.0, dist_m)) * smoothstep(0.14, 0.40, saturate(dot(N_geo, V))) * flat_mask;
-        if (pom_w > 0.02) {
-            float  h_top =  0.10 * pom_w;
-            float  h_bot = -0.22 * pom_w;
-            float3 D     = -V;
-            float  denom = max(dot(grad, D.xz) - D.y, 0.28);
-            float2 step_xz_per_m = D.xz / denom;
+        // Close-range world-space crater POM + rim self-shadowing (zero cost when disabled or beyond 52 m)
+        if (g_bc4_info.w > 0.5) {
+            float pom_w = (1.0 - smoothstep(16.0, 52.0, dist_m)) * smoothstep(0.14, 0.40, saturate(dot(N_geo, V))) * flat_mask;
+            if (pom_w > 0.02) {
+                float  h_top =  0.10 * pom_w;
+                float  h_bot = -0.22 * pom_w;
+                float3 D     = -V;
+                float  denom = max(dot(grad, D.xz) - D.y, 0.28);
+                float2 step_xz_per_m = D.xz / denom;
 
-            int    n_steps  = clamp((int)lerp(4.0, 8.0, pom_w), 4, 8);
-            float  dh       = (h_top - h_bot) / float(n_steps);
-            float  h_cur    = h_top;
-            float2 xz_cur   = pin.rel_pos.xz - step_xz_per_m * h_top;
-            float  h_prev   = h_cur;
-            float2 xz_prev  = xz_cur;
-            float  hit_h    = 0.0;
-            bool   hit      = false;
+                int    n_steps  = clamp((int)lerp(4.0, 8.0, pom_w), 4, 8);
+                float  dh       = (h_top - h_bot) / float(n_steps);
+                float  h_cur    = h_top;
+                float2 xz_cur   = pin.rel_pos.xz - step_xz_per_m * h_top;
+                float  h_prev   = h_cur;
+                float2 xz_prev  = xz_cur;
+                float  hit_h    = 0.0;
+                bool   hit      = false;
 
-            for (int i = 0; i <= n_steps; ++i) {
-                float hm = eval_pom_crater_height_m(xz_cur, foot_safe, flat_mask) * pom_w;
-                if (hm >= h_cur) {
-                    hit   = true;
-                    hit_h = hm;
-                    break;
+                for (int i = 0; i <= n_steps; ++i) {
+                    float hm = eval_pom_crater_height_m(xz_cur, foot_safe, flat_mask) * pom_w;
+                    if (hm >= h_cur) {
+                        hit   = true;
+                        hit_h = hm;
+                        break;
+                    }
+                    h_prev  = h_cur;
+                    xz_prev = xz_cur;
+                    h_cur  -= dh;
+                    xz_cur += step_xz_per_m * dh;
                 }
-                h_prev  = h_cur;
-                xz_prev = xz_cur;
-                h_cur  -= dh;
-                xz_cur += step_xz_per_m * dh;
-            }
 
-            if (hit) {
-                float2 lo_xz = xz_prev, hi_xz = xz_cur;
-                float  lo_h  = h_prev,  hi_h  = h_cur;
-                [unroll]
-                for (int b = 0; b < 3; ++b) {
-                    float2 mid_xz = 0.5 * (lo_xz + hi_xz);
-                    float  mid_h  = 0.5 * (lo_h + hi_h);
-                    float  hm     = eval_pom_crater_height_m(mid_xz, foot_safe, flat_mask) * pom_w;
-                    if (hm >= mid_h) { hi_xz = mid_xz; hi_h = mid_h; hit_h = hm; }
-                    else             { lo_xz = mid_xz; lo_h = mid_h; }
+                if (hit) {
+                    float2 lo_xz = xz_prev, hi_xz = xz_cur;
+                    float  lo_h  = h_prev,  hi_h  = h_cur;
+                    [unroll]
+                    for (int b = 0; b < 3; ++b) {
+                        float2 mid_xz = 0.5 * (lo_xz + hi_xz);
+                        float  mid_h  = 0.5 * (lo_h + hi_h);
+                        float  hm     = eval_pom_crater_height_m(mid_xz, foot_safe, flat_mask) * pom_w;
+                        if (hm >= mid_h) { hi_xz = mid_xz; hi_h = mid_h; hit_h = hm; }
+                        else             { lo_xz = mid_xz; lo_h = mid_h; }
+                    }
+                    sample_xz = 0.5 * (lo_xz + hi_xz);
+                } else {
+                    hit_h = eval_pom_crater_height_m(sample_xz, foot_safe, flat_mask) * pom_w;
                 }
-                sample_xz = 0.5 * (lo_xz + hi_xz);
-            } else {
-                hit_h = eval_pom_crater_height_m(sample_xz, foot_safe, flat_mask) * pom_w;
-            }
 
-            micro_ao = lerp(1.0, clamp(1.0 + hit_h * 1.6, 0.72, 1.06), pom_w);
+                micro_ao = lerp(1.0, clamp(1.0 + hit_h * 1.6, 0.72, 1.06), pom_w);
 
-            // Fast 3-step self-shadow march toward the sun so crater rims cast crisp bowl shadows
-            float sun_rise = L.y - dot(grad, L.xz);
-            if (sun_rise > 0.04) {
-                float2 sun_xz_per_m = L.xz / max(sun_rise, 0.18);
-                static const float kShDh[3] = { 0.035, 0.10, 0.21 };
-                float sh = 1.0;
-                [unroll]
-                for (int si = 0; si < 3; ++si) {
-                    float sdh = kShDh[si] * pom_w;
-                    float hm  = eval_pom_crater_height_m(sample_xz + sun_xz_per_m * sdh, foot_safe, flat_mask) * pom_w;
-                    float occ = hm - (hit_h + sdh);
-                    sh = min(sh, 1.0 - saturate(occ * 16.0));
+                // Fast 3-step self-shadow march toward the sun so crater rims cast crisp bowl shadows
+                float sun_rise = L.y - dot(grad, L.xz);
+                if (sun_rise > 0.04) {
+                    float2 sun_xz_per_m = L.xz / max(sun_rise, 0.18);
+                    static const float kShDh[3] = { 0.035, 0.10, 0.21 };
+                    float sh = 1.0;
+                    [unroll]
+                    for (int si = 0; si < 3; ++si) {
+                        float sdh = kShDh[si] * pom_w;
+                        float hm  = eval_pom_crater_height_m(sample_xz + sun_xz_per_m * sdh, foot_safe, flat_mask) * pom_w;
+                        float occ = hm - (hit_h + sdh);
+                        sh = min(sh, 1.0 - saturate(occ * 16.0));
+                    }
+                    micro_shadow = lerp(1.0, lerp(0.24, 1.0, sh), pom_w);
                 }
-                micro_shadow = lerp(1.0, lerp(0.24, 1.0, sh), pom_w);
             }
         }
 

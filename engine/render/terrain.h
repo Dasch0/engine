@@ -69,7 +69,7 @@ void terrain_prepare(
     const Diligent::float4x4& vp_rel, const Diligent::float4x4& light_vp,
     Diligent::float3 light_dir, bool vol_shadow_on,
     TerrainShadeMode shade_mode, ShadowQuality shadow_q, RenderDetail detail,
-    bool ao_enabled, uint32_t fb_w, uint32_t fb_h);
+    bool ao_enabled, bool pom_enabled, uint32_t fb_w, uint32_t fb_h);
 
 void terrain_draw_prepass(TerrainRenderer* t, GpuContext* gpu);
 void terrain_draw_color(TerrainRenderer* t, GpuContext* gpu, ShadowQuality shadow_q);

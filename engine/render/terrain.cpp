@@ -435,7 +435,7 @@ void terrain_prepare(
     const float4x4& vp_rel, const float4x4& light_vp,
     float3 light_dir, bool vol_shadow_on,
     TerrainShadeMode shade_mode, ShadowQuality shadow_q, RenderDetail detail,
-    bool ao_enabled, uint32_t fb_w, uint32_t fb_h)
+    bool ao_enabled, bool pom_enabled, uint32_t fb_w, uint32_t fb_h)
 {
     t->patches.clear();
     if (!t->map || !t->map->gpu_tex) return;
@@ -527,7 +527,7 @@ void terrain_prepare(
         has_bc4 ? 1.0f : 0.0f,
         has_bc4 ? t->map->bc4.header.eff_cell_m : 1000.0f,
         has_bc4 && t->map->bc4.header.mip_levels > 0 ? static_cast<float>(t->map->bc4.header.mip_levels - 1u) : 0.0f,
-        0.0f
+        pom_enabled ? 1.0f : 0.0f
     };
 
     // Precompute double-precision wrapped lattice phase per octave/scale so mm features never lose float32 precision
