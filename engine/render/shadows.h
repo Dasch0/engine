@@ -11,27 +11,33 @@
 
 namespace rts {
 
-inline constexpr uint32_t kShadowMapSize       = 2048;
-inline constexpr uint32_t kVsmPoolSize         = 4096;
-inline constexpr uint32_t kVsmPhysPerSide      = 32;
-inline constexpr uint32_t kVsmMaxPhysPages     = kVsmPhysPerSide * kVsmPhysPerSide;
-inline constexpr uint32_t kVsmMaxVirtPages     = 128 * 128;
-inline constexpr uint32_t kVsmCasterMaskWords  = kVsmMaxVirtPages / 32;
-inline constexpr uint32_t kVsmMaxIndirectDraws = 8192;
-inline constexpr uint32_t kVolShadowSize       = 512;
+inline constexpr uint32_t kShadowMapSize      = 2048;
+inline constexpr uint32_t kVsmPoolSize        = 4096;
+inline constexpr uint32_t kVsmPhysPerSide     = 32;
+inline constexpr uint32_t kVsmMaxPhysPages    = kVsmPhysPerSide * kVsmPhysPerSide;
+inline constexpr uint32_t kVsmMaxVirtPages    = 128 * 128;
+inline constexpr uint32_t kVsmCasterMaskWords = kVsmMaxVirtPages / 32;
+inline constexpr uint32_t kVsmMaxBatches      = 1024;
+inline constexpr uint32_t kVsmMaxCasters      = 16384;
+inline constexpr uint32_t kVsmMaxPairs        = 65536;
+inline constexpr uint32_t kVolShadowSize      = 512;
 
 struct ShadowSystem {
     Diligent::RefCntAutoPtr<Diligent::ITexture> shadow_map;
     Diligent::RefCntAutoPtr<Diligent::ITexture> vsm_pool;
     Diligent::RefCntAutoPtr<Diligent::ITexture> vol_shadow_map;
 
+    Diligent::RefCntAutoPtr<Diligent::IBuffer> classic_inst_vb;
     Diligent::RefCntAutoPtr<Diligent::IBuffer> vsm_req_buf;
     Diligent::RefCntAutoPtr<Diligent::IBuffer> vsm_table_buf;
     Diligent::RefCntAutoPtr<Diligent::IBuffer> vsm_active_buf;
     Diligent::RefCntAutoPtr<Diligent::IBuffer> vsm_counter_buf;
     Diligent::RefCntAutoPtr<Diligent::IBuffer> vsm_indirect_buf;
     Diligent::RefCntAutoPtr<Diligent::IBuffer> vsm_caster_mask_buf;
-    Diligent::RefCntAutoPtr<Diligent::IBuffer> vsm_draw_list_buf;
+    Diligent::RefCntAutoPtr<Diligent::IBuffer> vsm_casters_buf;
+    Diligent::RefCntAutoPtr<Diligent::IBuffer> vsm_batches_buf;
+    Diligent::RefCntAutoPtr<Diligent::IBuffer> vsm_pairs_buf;
+    Diligent::RefCntAutoPtr<Diligent::IBuffer> vsm_batch_bases_buf;
 
     Diligent::RefCntAutoPtr<Diligent::IBuffer> shadow_cb;
     Diligent::RefCntAutoPtr<Diligent::IBuffer> vsm_alloc_cb;
@@ -74,14 +80,16 @@ void shadows_render_classic(
     ShadowSystem* s, GpuContext* gpu, const AssetStore* assets,
     const std::vector<RenderModelInstance>& models,
     const std::vector<std::vector<uint32_t>>& active_clusters_per_model,
-    const Diligent::float4x4& light_vp);
+    const Diligent::float4x4& light_vp,
+    float px_per_rad = 0.0f, float min_screen_px = 0.0f);
 
 void shadows_render_vsm(
     ShadowSystem* s, GpuContext* gpu, const AssetStore* assets,
     const std::vector<RenderModelInstance>& models,
     const std::vector<std::vector<uint32_t>>& active_clusters_per_model,
     const Diligent::float4x4& inv_vp, const Diligent::float4x4& light_vp,
-    uint32_t fb_w, uint32_t fb_h, uint32_t vsm_vpages);
+    uint32_t fb_w, uint32_t fb_h, uint32_t vsm_vpages,
+    float px_per_rad = 0.0f, float min_screen_px = 0.0f);
 
 void shadows_render_volumes(
     ShadowSystem* s, GpuContext* gpu,

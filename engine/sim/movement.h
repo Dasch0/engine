@@ -53,6 +53,7 @@ struct AirMoverComp {
     double  roll          = 0.0; // +roll  = bank right
     double  thrust_spool  = 0.0; // [0..1] smoothed throttle demand
     double  alt_blend     = 1.0; // [0=Low .. 1=High] smoothed physical altitude factor
+    double  ground_y      = 0.0; // Cached terrain height (m) under unit from last sim step
     int8_t  turn_state    = 0;   // -1 left, 0 straight, +1 right (hysteresis latch)
     uint8_t altitude_mode = static_cast<uint8_t>(AltitudeMode::High);
     uint8_t pad[6]        = {};

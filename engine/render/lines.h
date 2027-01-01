@@ -8,7 +8,7 @@
 
 namespace rts {
 
-inline constexpr uint32_t kLinesMaxInstances = 8192;
+inline constexpr uint32_t kLinesMaxInstances = 16384;
 inline constexpr float    kLinesTau          = 6.28318530718f;
 
 struct LineInstance {

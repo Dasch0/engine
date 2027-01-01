@@ -45,6 +45,7 @@ bool gpu_init(GpuContext* gpu, const char* title, const GraphicsSettings& settin
     auto* factory = GetEngineFactoryVk();
     EngineVkCreateInfo ci;
     ci.EnableValidation = false;
+    ci.DynamicHeapSize  = 32u * 1024u * 1024u;
     factory->CreateDeviceAndContextsVk(ci, &gpu->device, &gpu->ctx);
     if (!gpu->device || !gpu->ctx) return false;
 

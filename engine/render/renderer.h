@@ -36,6 +36,9 @@ struct Renderer {
     LineBatch       lines;
     UiSystem        ui;
 
+    uint32_t        render_w = 1;
+    uint32_t        render_h = 1;
+
     std::vector<std::vector<uint32_t>> active_clusters;
 };
 
@@ -48,11 +51,30 @@ void renderer_resize(Renderer* r, GpuContext* gpu, uint32_t fb_w, uint32_t fb_h)
 void renderer_set_terrain(Renderer* r, const HeightMapAsset* map);
 void renderer_invalidate_materials(Renderer* r);
 
+struct FrameProfile {
+    bool     sync_gpu         = false;
+    double   prep_ms          = 0.0;
+    double   prepass_terr_ms  = 0.0;
+    double   prepass_mod_ms   = 0.0;
+    double   ssao_ms          = 0.0;
+    double   shadows_ms       = 0.0;
+    double   hdr_terr_ms      = 0.0;
+    double   hdr_mod_ms       = 0.0;
+    double   volumes_ms       = 0.0;
+    double   tonemap_ms       = 0.0;
+    double   lines_cpu_ms     = 0.0;
+    double   lines_gpu_ms     = 0.0;
+    double   ui_ms            = 0.0;
+    uint32_t model_count      = 0;
+    uint32_t line_instances   = 0;
+};
+
 void renderer_render_frame(
     Renderer* r, GpuContext* gpu, const AssetStore* assets,
     const GraphicsSettings& settings, const CameraView& cam,
     const ExtractedScene& scene, Diligent::float3 light_dir,
     bool render_terrain = true,
-    const std::function<void(LineBatch*)>& draw_lines = {});
+    const std::function<void(LineBatch*)>& draw_lines = {},
+    FrameProfile* profile = nullptr);
 
 } // namespace rts

@@ -238,6 +238,7 @@ void air_mover_step_unit(
     xf->y   += air->vy * dt;
 
     double post_ground = sample_ground(terrain, xf->x, xf->z);
+    air->ground_y      = post_ground;
     if (xf->y < post_ground + spec.min_clearance_m) {
         xf->y   = post_ground + spec.min_clearance_m;
         air->vy = std::max(air->vy, 0.0);

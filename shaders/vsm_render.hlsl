@@ -1,12 +1,20 @@
 cbuffer VsmRenderCB {
-    row_major float4x4 g_light_vp;
-    float4             g_vsm_params;       // x = virtual_pages, y = phys_per_side, z = alpha_cutoff, w = unused
-    float4             g_caster_page_rect; // x = min_vx, y = min_vy, z = max_vx, w = max_vy
+    float4 g_vsm_params; // x = virtual_pages, y = phys_per_side, z = alpha_cutoff, w = batch_idx
 };
 
-StructuredBuffer<uint4> g_active_pages; // (vx, vy, px, py)
-Texture2D               g_albedo_alpha;
-SamplerState            g_sampler;
+struct CasterGPU {
+    row_major float4x4 mvp_light;
+    uint4              page_rect;
+};
+
+struct BatchBase { uint v; };
+
+StructuredBuffer<uint4>     g_active_pages; // (vx, vy, px, py)
+StructuredBuffer<CasterGPU> g_casters;
+StructuredBuffer<uint2>     g_vsm_pairs;    // (caster_idx, phys_slot)
+StructuredBuffer<BatchBase> g_batch_bases;
+Texture2D                   g_albedo_alpha;
+SamplerState                g_sampler;
 
 struct VSInput {
     float3 pos     : ATTRIB0;
@@ -23,19 +31,15 @@ struct PSInput {
 };
 
 void VSMain(in VSInput vin, out PSInput vout) {
-    uint4 page = g_active_pages[vin.inst_id];
-    if (float(page.x) < g_caster_page_rect.x || float(page.x) > g_caster_page_rect.z ||
-        float(page.y) < g_caster_page_rect.y || float(page.y) > g_caster_page_rect.w) {
-        vout.sv_pos  = float4(2.0, 2.0, 2.0, 1.0);
-        vout.uv      = float2(0.0, 0.0);
-        vout.in_page = float2(-1.0, -1.0);
-        return;
-    }
+    uint  batch_idx = (uint)(g_vsm_params.w + 0.5);
+    uint  pair_idx  = g_batch_bases[batch_idx].v + vin.inst_id;
+    uint2 pair      = g_vsm_pairs[pair_idx];
+    uint4 page      = g_active_pages[pair.y];
 
     float vpages = g_vsm_params.x;
     float pside  = g_vsm_params.y;
 
-    float4 lp   = mul(float4(vin.pos, 1.0), g_light_vp);
+    float4 lp   = mul(float4(vin.pos, 1.0), g_casters[pair.x].mvp_light);
     float3 lndc = lp.xyz / lp.w;
     float2 luv  = float2(lndc.x * 0.5 + 0.5, 0.5 - lndc.y * 0.5);
 

@@ -1,7 +1,8 @@
 cbuffer ShapesCB {
-    row_major float4x4 g_vp;      // unjittered view * proj for 3D world shapes
-    float4             g_screen;  // x = fb_w, y = fb_h, z = dpi_scale, w = 1/dpi_scale
-    float4             g_atlas;   // x = atlas_w, y = atlas_h, z = px_range, w = 0
+    row_major float4x4 g_vp;          // unjittered view * proj for 3D world shapes
+    float4             g_screen;      // x = fb_w, y = fb_h, z = dpi_scale, w = 1/dpi_scale
+    float4             g_atlas;       // x = atlas_w, y = atlas_h, z = px_range, w = 0
+    float4             g_depth_scale; // xy = depth_size / fb_size
 };
 
 Texture2D<float> g_depth;
@@ -269,7 +270,7 @@ float4 PSMain(in PSInput pin) : SV_Target {
     // Optional soft/hard occlusion against scene depth buffer (Homeworld/BAR style)
     float depth_vis = 1.0;
     if ((flags & FLAG_DEPTH_TEST) != 0u) {
-        float scene_z = g_depth.Load(int3(int2(pin.sv_pos.xy), 0));
+        float scene_z = g_depth.Load(int3(int2(pin.sv_pos.xy * g_depth_scale.xy), 0));
         if (pin.sv_pos.z > scene_z + 0.00018) {
             depth_vis = pin.meta.z;
             if (depth_vis <= 0.001) discard;

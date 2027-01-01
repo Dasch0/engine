@@ -1,5 +1,5 @@
 cbuffer PrepassCB {
-    row_major float4x4 g_mvp;
+    row_major float4x4 g_vp;
     float4             g_prepass_params; // x = alpha_cutoff
 };
 
@@ -11,6 +11,14 @@ struct VSInput {
     float3 normal  : ATTRIB1;
     float4 tangent : ATTRIB2;
     float2 uv      : ATTRIB3;
+    float4 m0      : ATTRIB4;
+    float4 m1      : ATTRIB5;
+    float4 m2      : ATTRIB6;
+    float4 m3      : ATTRIB7;
+    float4 mvp0    : ATTRIB8;
+    float4 mvp1    : ATTRIB9;
+    float4 mvp2    : ATTRIB10;
+    float4 mvp3    : ATTRIB11;
 };
 
 struct PSInput {
@@ -19,8 +27,9 @@ struct PSInput {
 };
 
 void VSMain(in VSInput vin, out PSInput vout) {
-    vout.sv_pos = mul(float4(vin.pos, 1.0), g_mvp);
-    vout.uv     = vin.uv;
+    float4x4 mvp = float4x4(vin.mvp0, vin.mvp1, vin.mvp2, vin.mvp3);
+    vout.sv_pos  = mul(float4(vin.pos, 1.0), mvp);
+    vout.uv      = vin.uv;
 }
 
 void PSMain(in PSInput pin) {

@@ -1,6 +1,8 @@
 #include "render/renderer.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 
 namespace rts {
 
@@ -89,15 +91,21 @@ void renderer_shutdown(Renderer* r) {
 }
 
 void renderer_resize(Renderer* r, GpuContext* gpu, uint32_t fb_w, uint32_t fb_h) {
-    uint32_t w = std::max(1u, fb_w);
-    uint32_t h = std::max(1u, fb_h);
+    uint32_t w  = std::max(1u, fb_w);
+    uint32_t h  = std::max(1u, fb_h);
+    // Keep 3D HDR/depth/SSAO at logical pixel resolution while swapchain lines & RmlUi stay native DPI
+    float    sc = (gpu->dpi > 1.0f) ? (1.0f / gpu->dpi) : 1.0f;
+    uint32_t rw = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(w) * sc)));
+    uint32_t rh = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(h) * sc)));
+    r->render_w = rw;
+    r->render_h = rh;
 
-    r->hdr_1x   = gpu_create_texture_2d(gpu, "HDR 1x",   w, h, kHdrFmt,            BIND_RENDER_TARGET | BIND_SHADER_RESOURCE);
-    r->depth_1x = gpu_create_texture_2d(gpu, "Depth 1x", w, h, TEX_FORMAT_D32_FLOAT, BIND_DEPTH_STENCIL | BIND_SHADER_RESOURCE);
+    r->hdr_1x   = gpu_create_texture_2d(gpu, "HDR 1x",   rw, rh, kHdrFmt,            BIND_RENDER_TARGET | BIND_SHADER_RESOURCE);
+    r->depth_1x = gpu_create_texture_2d(gpu, "Depth 1x", rw, rh, TEX_FORMAT_D32_FLOAT, BIND_DEPTH_STENCIL | BIND_SHADER_RESOURCE);
 
     ITextureView* depth_srv = r->depth_1x->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
     shadows_bind_depth(&r->shadows, depth_srv);
-    ao_resize(&r->ao, gpu, w, h, depth_srv);
+    ao_resize(&r->ao, gpu, rw, rh, depth_srv);
     volumes_bind_resources(&r->volumes, depth_srv, &r->shadows);
     lines_bind_depth(&r->lines, depth_srv);
     models_invalidate_srbs(&r->models);
@@ -126,10 +134,31 @@ void renderer_render_frame(
     const GraphicsSettings& settings, const CameraView& cam,
     const ExtractedScene& scene, float3 light_dir,
     bool render_terrain,
-    const std::function<void(LineBatch*)>& draw_lines)
+    const std::function<void(LineBatch*)>& draw_lines,
+    FrameProfile* profile)
 {
+    using Clock = std::chrono::steady_clock;
+    auto mark = [&](Clock::time_point* t_last, double* dst_ms) {
+        if (!profile) return;
+        if (profile->sync_gpu && gpu->ctx) {
+            gpu->ctx->Flush();
+            gpu->ctx->WaitForIdle();
+        }
+        auto now = Clock::now();
+        if (dst_ms) *dst_ms += std::chrono::duration<double, std::milli>(now - *t_last).count();
+        *t_last = now;
+    };
+    auto t_stage = profile ? Clock::now() : Clock::time_point{};
+    if (profile) {
+        if (profile->sync_gpu && gpu->ctx) { gpu->ctx->Flush(); gpu->ctx->WaitForIdle(); }
+        t_stage = Clock::now();
+        profile->model_count = static_cast<uint32_t>(scene.models.size());
+    }
+
     uint32_t fb_w = gpu->fb_w;
     uint32_t fb_h = gpu->fb_h;
+    uint32_t rw   = r->render_w;
+    uint32_t rh   = r->render_h;
 
     const float4x4& proj   = cam.proj;
     const float4x4& vp_rel = cam.vp_rel;
@@ -145,9 +174,11 @@ void renderer_render_frame(
         cam.shadow_radius, shadow_snap, render_terrain ? 450.0f : 0.0f,
         &light_vp, &light_ray_len);
 
-    bool has_vol_shadow = (settings.shadows != ShadowQuality::Off);
-    float clod_err_px   = detail_clod_error_px(settings.render_detail);
-    models_select_clod(assets, scene.models, cam.znear, proj._22, static_cast<float>(fb_h), clod_err_px, &r->active_clusters);
+    bool  has_vol_shadow = (settings.shadows != ShadowQuality::Off);
+    float clod_err_px    = detail_clod_error_px(settings.render_detail);
+    float px_per_rad     = proj._22 * static_cast<float>(rh);
+    models_select_clod(assets, scene.models, cam.znear, proj._22, static_cast<float>(rh), clod_err_px, &r->active_clusters);
+    models_prepare_batches(&r->models, gpu, assets, scene.models, r->active_clusters, vp_rel, px_per_rad);
 
     if (render_terrain) {
         terrain_prepare(
@@ -155,8 +186,9 @@ void renderer_render_frame(
             cam.eye_x, cam.eye_y, cam.eye_z,
             vp_rel, light_vp, light_dir, has_vol_shadow,
             settings.terrain_mode, settings.shadows, settings.render_detail,
-            settings.ao_enabled, settings.terrain_pom, fb_w, fb_h);
+            settings.ao_enabled, settings.terrain_pom, rw, rh);
     }
+    mark(&t_stage, profile ? &profile->prep_ms : nullptr);
 
     // Pass 0: Depth prepass (terrain + models) feeding VSM page marking, SSAO, volumes, and 3D lines
     {
@@ -164,23 +196,33 @@ void renderer_render_frame(
         gpu->ctx->SetRenderTargets(0, nullptr, dsv, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
         gpu->ctx->ClearDepthStencil(dsv, CLEAR_DEPTH_FLAG, 1.0f, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
         if (render_terrain) terrain_draw_prepass(&r->terrain, gpu);
-        models_draw_prepass(&r->models, gpu, assets, scene.models, r->active_clusters, vp_rel);
+        if (profile && profile->sync_gpu) {
+            gpu->ctx->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+            mark(&t_stage, &profile->prepass_terr_ms);
+            gpu->ctx->SetRenderTargets(0, nullptr, dsv, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        }
+        models_draw_prepass(&r->models, gpu, assets, vp_rel);
         gpu->ctx->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+        mark(&t_stage, profile ? &profile->prepass_mod_ms : nullptr);
     }
 
     // Pass 1: Half-res SSAO + bilateral blur
     if (settings.ao_enabled) {
-        ao_render(&r->ao, gpu, proj, cam.znear, cam.zfar, fb_w, fb_h);
+        ao_render(&r->ao, gpu, proj, cam.znear, cam.zfar, rw, rh);
     }
+    mark(&t_stage, profile ? &profile->ssao_ms : nullptr);
 
     // Pass 2: Directional shadows (Simple 2K or GPU-driven VSM 8K/16K) + volumetric transmittance shadow map
     if (settings.shadows == ShadowQuality::Simple2K) {
-        shadows_render_classic(&r->shadows, gpu, assets, scene.models, r->active_clusters, light_vp);
+        shadows_render_classic(&r->shadows, gpu, assets, scene.models, r->active_clusters, light_vp,
+                               px_per_rad, kModelMinScreenPx);
     } else if (settings.shadows == ShadowQuality::Vsm8K || settings.shadows == ShadowQuality::Vsm16K) {
         shadows_render_vsm(&r->shadows, gpu, assets, scene.models, r->active_clusters, inv_vp_rel, light_vp,
-                           fb_w, fb_h, shadow_vsm_virtual_pages(settings.shadows));
+                           rw, rh, shadow_vsm_virtual_pages(settings.shadows),
+                           px_per_rad, kModelMinScreenPx);
     }
     shadows_render_volumes(&r->shadows, gpu, light_vp, light_ray_len, scene.volumes, has_vol_shadow);
+    mark(&t_stage, profile ? &profile->shadows_ms : nullptr);
 
     // Pass 3: Opaque HDR color (early-Z against depth_1x)
     {
@@ -191,15 +233,25 @@ void renderer_render_frame(
         gpu->ctx->ClearRenderTarget(rtv, clear_hdr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 
         if (render_terrain) terrain_draw_color(&r->terrain, gpu, settings.shadows);
+        if (profile && profile->sync_gpu) {
+            gpu->ctx->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+            mark(&t_stage, &profile->hdr_terr_ms);
+            gpu->ctx->SetRenderTargets(1, &rtv, dsv, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        }
         models_draw_pbr(
             &r->models, gpu, assets, &r->shadows, ao_srv(&r->ao),
-            scene.models, r->active_clusters, vp_rel, light_vp,
-            light_dir, has_vol_shadow, settings.shadows, settings.ao_enabled, fb_w, fb_h);
+            vp_rel, light_vp,
+            light_dir, has_vol_shadow, settings.shadows, settings.ao_enabled, rw, rh);
+        if (profile && profile->sync_gpu) {
+            gpu->ctx->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+            mark(&t_stage, &profile->hdr_mod_ms);
+        }
 
         // Unbind DSV so volumetric cones can read depth_1x as SRV for soft intersection fade
         gpu->ctx->SetRenderTargets(1, &rtv, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
         volumes_draw(&r->volumes, gpu, scene.volumes, vp_rel, light_vp, cam.znear, cam.zfar, settings.shadows);
         gpu->ctx->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+        mark(&t_stage, profile ? &profile->volumes_ms : nullptr);
     }
 
     // Pass 4: Tonemap + Sky -> SwapChain backbuffer
@@ -213,14 +265,23 @@ void renderer_render_frame(
     gpu->ctx->SetPipelineState(r->tonemap_pso);
     gpu->ctx->CommitShaderResources(r->tonemap_srb, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     gpu->ctx->Draw(DrawAttribs{3, DRAW_FLAG_VERIFY_ALL});
+    mark(&t_stage, profile ? &profile->tonemap_ms : nullptr);
 
     // Pass 5: Analytic 2D/3D line drawing & MSDF icons
     lines_begin(&r->lines, vp_rel, fb_w, fb_h, gpu->dpi);
+    auto t_lc = profile ? Clock::now() : Clock::time_point{};
     if (draw_lines) draw_lines(&r->lines);
+    if (profile) {
+        profile->lines_cpu_ms   += std::chrono::duration<double, std::milli>(Clock::now() - t_lc).count();
+        profile->line_instances  = static_cast<uint32_t>(r->lines.instances.size());
+        t_stage                  = Clock::now();
+    }
     lines_flush(&r->lines, gpu);
+    mark(&t_stage, profile ? &profile->lines_gpu_ms : nullptr);
 
     // Pass 6: RmlUi
     ui_update_and_render(&r->ui, fb_w, fb_h);
+    mark(&t_stage, profile ? &profile->ui_ms : nullptr);
 }
 
 } // namespace rts

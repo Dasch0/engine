@@ -32,6 +32,7 @@ struct ShapesCB {
     float4x4 vp;
     float4   screen;
     float4   atlas;
+    float4   depth_scale;
 };
 
 void rebuild_srb(LineBatch* lb) {
@@ -331,10 +332,17 @@ void lines_flush(LineBatch* lb, GpuContext* gpu) {
     if (lb->instances.empty() || !lb->pso || !lb->srb) return;
 
     {
+        float d_sx = 1.0f, d_sy = 1.0f;
+        if (lb->depth_srv) {
+            const auto& dd = lb->depth_srv->GetTexture()->GetDesc();
+            d_sx = static_cast<float>(dd.Width)  / lb->fb_w;
+            d_sy = static_cast<float>(dd.Height) / lb->fb_h;
+        }
         MapHelper<ShapesCB> cb(gpu->ctx, lb->cb, MAP_WRITE, MAP_FLAG_DISCARD);
-        cb->vp     = lb->vp;
-        cb->screen = float4{lb->fb_w, lb->fb_h, lb->dpi, 1.0f / lb->dpi};
-        cb->atlas  = float4{lb->atlas_w, lb->atlas_h, lb->atlas_range, 0.0f};
+        cb->vp          = lb->vp;
+        cb->screen      = float4{lb->fb_w, lb->fb_h, lb->dpi, 1.0f / lb->dpi};
+        cb->atlas       = float4{lb->atlas_w, lb->atlas_h, lb->atlas_range, 0.0f};
+        cb->depth_scale = float4{d_sx, d_sy, 0.0f, 0.0f};
     }
     {
         MapHelper<LineInstance> dst(gpu->ctx, lb->inst_vb, MAP_WRITE, MAP_FLAG_DISCARD);
@@ -346,7 +354,7 @@ void lines_flush(LineBatch* lb, GpuContext* gpu) {
     gpu->ctx->SetPipelineState(lb->pso);
     gpu->ctx->CommitShaderResources(lb->srb, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     gpu->ctx->SetVertexBuffers(0, 1, vbs, off, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, SET_VERTEX_BUFFERS_FLAG_RESET);
-    gpu->ctx->Draw(DrawAttribs{6, DRAW_FLAG_VERIFY_ALL, static_cast<Uint32>(lb->instances.size())});
+    gpu->ctx->Draw(DrawAttribs{6, DRAW_FLAG_NONE, static_cast<Uint32>(lb->instances.size())});
 }
 
 } // namespace rts

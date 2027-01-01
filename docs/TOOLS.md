@@ -43,9 +43,21 @@
 
 - Outputs RGBA8 MTSDF atlas (`RGB` = multi-channel SDF, `A` = true SDF).
 
+## run_scenario
+
+`run_scenario [--list] [--all | <key_or_id>] [--warmup N] [--ticks N] [--stagger N] [--no-fire-los] [--save-replay PATH]`
+
+- `--list`: lists built-in scenarios from `game::scenario_catalog()`
+- `--all | <key_or_id>`: profiles all scenarios or one by key (`500_helis`, `1000_helis`) or numeric id
+- `--warmup N`: warmup ticks before measurement (default `120`)
+- `--ticks N`: measured ticks (default `60`)
+- `--stagger N`: sensor stagger cadence in ticks (default `4`)
+- `--no-fire-los`: skips per-unit `sensors_has_los` (`LosWitness`) fire-order probe
+- `--save-replay PATH`: writes recorded `.replay` file after the run
+
 ## rts_game
 
-`rts_game [--map <name_or_path>] [--bc4 <name_or_path>] [--insets <name_or_path>] [--mesh <name_or_path>] [--trim <name_or_dir>] [--content <dir>] [--editor]`
+`rts_game [--map <name_or_path>] [--bc4 <name_or_path>] [--insets <name_or_path>] [--mesh <name_or_path>] [--trim <name_or_dir>] [--content <dir>] [--editor] [--profile <scenario_key>]`
 
 - `--map`: `.hmap` name in `content/maps/cooked/` or explicit path (auto-loads sibling `.hbc4` and `.hinset` if present)
 - `--bc4`: optional override `.hbc4` tiled residual map path
@@ -54,6 +66,7 @@
 - `--trim`: trimsheet folder name in `content/materials/trimsheets/` or explicit dir (default `default`)
 - `--content`: override `content/` root directory
 - `--editor`: launch directly into the Model Viewer
+- `--profile <scenario_key>`: runs an automated multi-zoom GPU+CPU frame profile (`500_helis`, `1000_helis`) and exits
 
 ## Content Layout
 

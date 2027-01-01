@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <span>
+#include <string_view>
 
 namespace game {
 
@@ -22,6 +23,7 @@ struct ScenarioDef {
 
 std::span<const ScenarioDef> scenario_catalog();
 const ScenarioDef*           scenario_find(uint16_t id);
+const ScenarioDef*           scenario_find_by_key(std::string_view key);
 
 void scenario_build_script(
     const ScenarioDef& def,

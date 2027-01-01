@@ -93,7 +93,7 @@
 
 - `AltitudeMode`: `Low` (~8 m AGL, reduced speed, tight agility), `High` (~100 m AGL, high speed, wider banked turns)
 - `AirMoverSpec`: tunable helicopter flight envelope (high/low AGL & speed, accel/decel, climb/descent, yaw rate/accel, turn enter/exit hysteresis, spool time constant, lateral drag, attitude limits)
-- `AirMoverComp`: `{ vx, vy, vz, yaw, yaw_rate, pitch, roll, thrust_spool, alt_blend, turn_state, altitude_mode }` (ECS component)
+- `AirMoverComp`: `{ vx, vy, vz, yaw, yaw_rate, pitch, roll, thrust_spool, alt_blend, ground_y, turn_state, altitude_mode }` (ECS component)
 - `MoveOrderComp`: `{ target_x, target_z, has_target }` (ECS component)
 - `air_mover_default_helicopter() -> AirMoverSpec`: default BA-style helicopter profile
 - `air_mover_step_unit(SimTransform*, AirMoverComp*, MoveOrderComp*, const AirMoverSpec&, const HeightMapAsset* terrain, double dt) -> void`: steps one air unit deterministically with terrain-following lookahead, thrust spool/curve, yaw hysteresis, lateral drift, and pitch/roll attitude
@@ -160,7 +160,8 @@
 - `renderer_resize(Renderer*, GpuContext*, uint32_t fb_w, uint32_t fb_h) -> void`: recreates HDR/depth/AO targets and rebinds SRBs
 - `renderer_set_terrain(Renderer*, const HeightMapAsset* map) -> void`: binds terrain heightmap and builds CDLOD elevation pyramid
 - `renderer_invalidate_materials(Renderer*) -> void`: clears cached model/shadow SRBs after trimsheet reload
-- `renderer_render_frame(Renderer*, GpuContext*, const AssetStore*, const GraphicsSettings&, const CameraView&, const ExtractedScene&, float3 light_dir, bool render_terrain = true, std::function<void(LineBatch*)> draw_lines = {}) -> void`: executes full frame (prepass, SSAO, shadows + volume transmittance, HDR opaque + volumes, tonemap, lines, RmlUi)
+- `FrameProfile`: optional per-pass timing/counter struct (`sync_gpu`, pass timings in ms, `model_count`, `line_instances`)
+- `renderer_render_frame(Renderer*, GpuContext*, const AssetStore*, const GraphicsSettings&, const CameraView&, const ExtractedScene&, float3 light_dir, bool render_terrain = true, std::function<void(LineBatch*)> draw_lines = {}, FrameProfile* profile = nullptr) -> void`: executes full frame (prepass, SSAO, shadows + volume transmittance, HDR opaque + volumes, tonemap, lines, RmlUi)
 
 ## editor/model_viewer.h
 

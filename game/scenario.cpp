@@ -18,12 +18,17 @@ struct ScenarioLayout {
     float  radar_on_frac;
 };
 
-constexpr std::array<ScenarioDef, 1> kScenarios = {{
-    { 0, "500_helis", "500 helis", "moon_imbrium", 0x51A0004ull, 2400, 500, 0.0, 0.0, 6500.0 },
+constexpr std::array<ScenarioDef, 2> kScenarios = {{
+    { 0, "500_helis",  "500 helis",  "moon_imbrium", 0x51A0004ull, 2400,  500, 0.0, 0.0, 6500.0 },
+    { 1, "1000_helis", "1000 helis", "moon_imbrium", 0x51A0005ull, 2400, 1000, 0.0, 0.0, 9000.0 },
 }};
 
-ScenarioLayout layout_for(uint16_t) {
-    return { 10000.0, 6000.0, 2200.0, 0.35f, 0.25f };
+ScenarioLayout layout_for(uint16_t id) {
+    switch (id) {
+    case 0:  return { 10000.0,  6000.0, 2200.0, 0.35f, 0.25f };
+    case 1:  return { 16000.0, 10000.0, 3000.0, 0.35f, 0.20f };
+    default: return { 10000.0,  6000.0, 2200.0, 0.35f, 0.25f };
+    }
 }
 
 double rand_range(lockstep::PrngState* rng, double lo, double hi) {
@@ -39,6 +44,13 @@ std::span<const ScenarioDef> scenario_catalog() {
 const ScenarioDef* scenario_find(uint16_t id) {
     for (const auto& sc : kScenarios) {
         if (sc.id == id) return &sc;
+    }
+    return nullptr;
+}
+
+const ScenarioDef* scenario_find_by_key(std::string_view key) {
+    for (const auto& sc : kScenarios) {
+        if (key == sc.key) return &sc;
     }
     return nullptr;
 }

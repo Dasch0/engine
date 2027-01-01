@@ -129,9 +129,12 @@ void eval_fbm24_detail(
     for (int k = 0; k < 24; ++k) {
         float4 basis = g_fbm_basis[k];
         float  L     = basis.z;
-        // Wide 2-octave log-space Nyquist fade eliminates screen-space cutoff bands
+        // Band-limit both fine Nyquist cutoff and redundant macro octaves (>128 px wavelength) smoothly
         if (L <= foot_m * 2.0) break;
-        float nyq = smoothstep(0.0, 1.0, log2(L / (foot_m * 2.0)) * 0.50);
+        if (L >= foot_m * 128.0) continue;
+        float nyq   = smoothstep(0.0, 1.0, log2(L / (foot_m * 2.0)) * 0.50);
+        float macro = 1.0 - smoothstep(0.0, 1.0, log2(L / (foot_m * 48.0)) * 0.707);
+        nyq *= macro;
 
         float2 cs      = basis.xy;
         float2 rot_rel = float2(rel_xz.x * cs.x - rel_xz.y * cs.y,

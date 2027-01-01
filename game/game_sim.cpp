@@ -52,6 +52,7 @@ void sys_air_movement(
             rts::AirMoverComp air{};
             air.altitude_mode = static_cast<uint8_t>(rts::AltitudeMode::High);
             air.alt_blend     = 1.0;
+            air.ground_y      = gnd;
             lockstep::frame_set<rts::AirMoverComp>(frame, e, air);
             lockstep::frame_set<rts::MoveOrderComp>(frame, e, rts::MoveOrderComp{});
             lockstep::frame_set<UnitMetaComp>(frame, e, UnitMetaComp{def->id, cmd.owner_slot, 0});
@@ -308,6 +309,32 @@ void interp_quat(const lockstep::SimTransform* p, const lockstep::SimTransform& 
     float len = std::sqrt(rx * rx + ry * ry + rz * rz + rw * rw);
     if (len > 1e-6f) { *qx = rx / len; *qy = ry / len; *qz = rz / len; *qw = rw / len; }
     else             { *qx = 0.0f; *qy = 0.0f; *qz = 0.0f; *qw = 1.0f; }
+}
+
+void build_track_lut(
+    const rts::TeamIntelState* intel,
+    uint8_t team,
+    uint32_t max_entities,
+    std::vector<const rts::TrackEntry*>* lut)
+{
+    lut->assign(max_entities, nullptr);
+    if (!intel || team >= rts::kSensorMaxTeams) return;
+    const rts::TeamTrackTable& tbl = intel->teams[team];
+    const uint32_t n = std::min(tbl.count, rts::kSensorMaxTracksPerTeam);
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t idx = lockstep::entity_index(lockstep::Entity{tbl.entries[i].target_raw});
+        if (idx < max_entities) (*lut)[idx] = &tbl.entries[i];
+    }
+}
+
+const rts::TrackEntry* lookup_track_lut(
+    const std::vector<const rts::TrackEntry*>& lut,
+    lockstep::Entity e)
+{
+    const uint32_t idx = lockstep::entity_index(e);
+    if (idx >= lut.size()) return nullptr;
+    const rts::TrackEntry* tr = lut[idx];
+    return (tr && tr->target_raw == e.raw) ? tr : nullptr;
 }
 
 } // namespace
@@ -636,10 +663,13 @@ void game_sim_filter_visible_scene(
     const auto*    intel    = lockstep::frame_singleton_const<rts::TeamIntelState>(cur);
     const uint32_t cur_tick = static_cast<uint32_t>(cur->tick);
 
+    thread_local std::vector<const rts::TrackEntry*> track_lut;
+    build_track_lut(intel, vteam, cur->max_entities, &track_lut);
+
     auto it = std::remove_if(scene->models.begin(), scene->models.end(), [&](const rts::RenderModelInstance& inst) {
         const auto* meta = lockstep::frame_get_const<UnitMetaComp>(cur, inst.entity);
         if (!meta || (meta->owner_slot % rts::kSensorMaxTeams) == vteam) return false;
-        const rts::TrackEntry* tr = rts::team_intel_find(intel, vteam, inst.entity);
+        const rts::TrackEntry* tr = lookup_track_lut(track_lut, inst.entity);
         if (!tr) return true;
         const uint32_t age  = (cur_tick >= tr->last_seen_tick) ? (cur_tick - tr->last_seen_tick) : 0u;
         const bool     live = (age <= kSensorStaggerTicks);
@@ -669,12 +699,15 @@ void game_sim_list_air_units(
     const double   alpha    = lockstep::world_render_alpha(&sim->world);
     const float    alphaf   = static_cast<float>(alpha);
 
+    thread_local std::vector<const rts::TrackEntry*> track_lut;
+    build_track_lut(intel, vteam, cur->max_entities, &track_lut);
+
     lockstep::frame_each_const<lockstep::SimTransform, rts::AirMoverComp, rts::MoveOrderComp, UnitMetaComp>(
         cur, [&](lockstep::Entity e, const lockstep::SimTransform& xf,
                  const rts::AirMoverComp& air, const rts::MoveOrderComp& ord, const UnitMetaComp& meta)
         {
             const bool owned = ((meta.owner_slot % rts::kSensorMaxTeams) == vteam);
-            const rts::TrackEntry* tr = owned ? nullptr : rts::team_intel_find(intel, vteam, e);
+            const rts::TrackEntry* tr = owned ? nullptr : lookup_track_lut(track_lut, e);
 
             if (!owned && !reveal_all && !tr) return;
 
@@ -691,18 +724,19 @@ void game_sim_list_air_units(
             const bool     live_track    = (tr && age <= kSensorStaggerTicks);
             const bool     use_ghost_pos = (!owned && !reveal_all && tr && !live_track);
             if (use_ghost_pos) {
-                v.x  = tr->last_x;
-                v.y  = tr->last_y;
-                v.z  = tr->last_z;
-                v.qw = 1.0f;
+                v.x        = tr->last_x;
+                v.y        = tr->last_y;
+                v.z        = tr->last_z;
+                v.qw       = 1.0f;
+                v.ground_y = terrain ? rts::heightmap_sample_m(terrain, v.x, v.z) : 0.0;
             } else {
-                v.x = p ? (p->x + (xf.x - p->x) * alpha) : xf.x;
-                v.y = p ? (p->y + (xf.y - p->y) * alpha) : xf.y;
-                v.z = p ? (p->z + (xf.z - p->z) * alpha) : xf.z;
+                v.x        = p ? (p->x + (xf.x - p->x) * alpha) : xf.x;
+                v.y        = p ? (p->y + (xf.y - p->y) * alpha) : xf.y;
+                v.z        = p ? (p->z + (xf.z - p->z) * alpha) : xf.z;
                 interp_quat(p, xf, alphaf, &v.qx, &v.qy, &v.qz, &v.qw);
+                v.ground_y = air.ground_y;
             }
 
-            v.ground_y      = terrain ? rts::heightmap_sample_m(terrain, v.x, v.z) : 0.0;
             v.yaw           = air.yaw;
             v.vx            = air.vx;
             v.vy            = air.vy;
@@ -733,6 +767,32 @@ void game_sim_list_air_units(
 
             out->push_back(v);
         });
+}
+
+void build_track_lut(
+    const rts::TeamIntelState* intel,
+    uint8_t team,
+    uint32_t max_entities,
+    std::vector<const rts::TrackEntry*>* lut)
+{
+    lut->assign(max_entities, nullptr);
+    if (!intel || team >= rts::kSensorMaxTeams) return;
+    const rts::TeamTrackTable& tbl = intel->teams[team];
+    const uint32_t n = std::min(tbl.count, rts::kSensorMaxTracksPerTeam);
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t idx = lockstep::entity_index(lockstep::Entity{tbl.entries[i].target_raw});
+        if (idx < max_entities) (*lut)[idx] = &tbl.entries[i];
+    }
+}
+
+const rts::TrackEntry* lookup_track_lut(
+    const std::vector<const rts::TrackEntry*>& lut,
+    lockstep::Entity e)
+{
+    const uint32_t idx = lockstep::entity_index(e);
+    if (idx >= lut.size()) return nullptr;
+    const rts::TrackEntry* tr = lut[idx];
+    return (tr && tr->target_raw == e.raw) ? tr : nullptr;
 }
 
 } // namespace game

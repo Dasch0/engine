@@ -209,21 +209,21 @@ add_executable(cook_msdf
 )
 target_include_directories(cook_msdf PRIVATE ${stb_SOURCE_DIR})
 
-add_executable(bench_sensors
-    tools/bench_sensors.cpp
+add_executable(run_scenario
+    tools/run_scenario.cpp
     game/deck.cpp
     game/ai_script.cpp
     game/scenario.cpp
     game/game_sim.cpp
 )
-target_include_directories(bench_sensors PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/game)
-target_link_libraries(bench_sensors PRIVATE rts_engine)
+target_include_directories(run_scenario PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/game)
+target_link_libraries(run_scenario PRIVATE rts_engine)
 if(APPLE)
-    set_target_properties(bench_sensors PROPERTIES BUILD_RPATH "/opt/homebrew/lib;/usr/local/lib")
+    set_target_properties(run_scenario PROPERTIES BUILD_RPATH "/opt/homebrew/lib;/usr/local/lib")
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    foreach(t rts_engine rts_game cook_mesh bc4_enc cook_msdf bench_sensors)
+    foreach(t rts_engine rts_game cook_mesh bc4_enc cook_msdf run_scenario)
         target_compile_options(${t} PRIVATE -Wall -Wextra)
     endforeach()
 endif()

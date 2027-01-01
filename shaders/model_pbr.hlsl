@@ -1,6 +1,5 @@
 cbuffer ModelFrameCB {
-    row_major float4x4 g_mvp;
-    row_major float4x4 g_model;
+    row_major float4x4 g_vp;
     row_major float4x4 g_light_vp;
     float4             g_light_dir;     // xyz = sun dir, w = vol_shadow_on
     float4             g_params;        // x = alpha_cutoff, y = flip_normal_y, z = shadow_mode (0=off,1=classic,2=vsm), w = ssao_on
@@ -25,6 +24,14 @@ struct VSInput {
     float3 normal  : ATTRIB1;
     float4 tangent : ATTRIB2;
     float2 uv      : ATTRIB3;
+    float4 m0      : ATTRIB4;
+    float4 m1      : ATTRIB5;
+    float4 m2      : ATTRIB6;
+    float4 m3      : ATTRIB7;
+    float4 mvp0    : ATTRIB8;
+    float4 mvp1    : ATTRIB9;
+    float4 mvp2    : ATTRIB10;
+    float4 mvp3    : ATTRIB11;
 };
 
 struct PSInput {
@@ -38,12 +45,14 @@ struct PSInput {
 static const float PI = 3.14159265359;
 
 void VSMain(in VSInput vin, out PSInput vout) {
-    float4 rel   = mul(float4(vin.pos, 1.0), g_model);
-    vout.sv_pos  = mul(float4(vin.pos, 1.0), g_mvp);
-    vout.rel_pos = rel.xyz;
-    vout.normal  = normalize(mul(float4(vin.normal, 0.0), g_model).xyz);
-    vout.tangent = float4(normalize(mul(float4(vin.tangent.xyz, 0.0), g_model).xyz), vin.tangent.w);
-    vout.uv      = vin.uv;
+    float4x4 model = float4x4(vin.m0, vin.m1, vin.m2, vin.m3);
+    float4x4 mvp   = float4x4(vin.mvp0, vin.mvp1, vin.mvp2, vin.mvp3);
+    float4   rel   = mul(float4(vin.pos, 1.0), model);
+    vout.sv_pos    = mul(float4(vin.pos, 1.0), mvp);
+    vout.rel_pos   = rel.xyz;
+    vout.normal    = normalize(mul(float4(vin.normal, 0.0), model).xyz);
+    vout.tangent   = float4(normalize(mul(float4(vin.tangent.xyz, 0.0), model).xyz), vin.tangent.w);
+    vout.uv        = vin.uv;
 }
 
 float D_GGX(float NdotH, float rough) {
