@@ -1,11 +1,14 @@
 #pragma once
 
+#include "ai_script.h"
 #include "assets/asset_loader.h"
 #include "core/sim.h"
 #include "deck.h"
 #include "lobby.h"
 #include "lockstep/relay.hpp"
+#include "scenario.h"
 #include "sim/movement.h"
+#include "sim/replay.h"
 #include "sim/sensors.h"
 
 #include <cstdint>
@@ -21,6 +24,22 @@ inline constexpr uint16_t kCmdToggleRadar = 4;
 
 inline constexpr uint16_t kPhysicsLayerTeamBase = 1;
 inline constexpr uint32_t kSensorStaggerTicks   = 4;
+
+enum class MatchMode : uint8_t {
+    Play          = 0,
+    SpectatorLive = 1,
+    Replay        = 2,
+    Scenario      = 3,
+};
+
+struct MatchPerfStats {
+    double   last_tick_ms   = 0.0;
+    double   avg_tick_ms    = 0.0;
+    double   last_sensor_ms = 0.0;
+    uint32_t unit_count     = 0;
+    uint32_t tracks_t0      = 0;
+    uint32_t tracks_t1      = 0;
+};
 
 struct CmdAirMove {
     uint32_t entity_raw = 0;
@@ -95,15 +114,29 @@ struct GameSimContext {
     uint32_t                            sensor_stagger_ticks = kSensorStaggerTicks;
     rts::SensorScratch                  sensor_scratch;
     rts::SensorProfileStats*            sensor_profile       = nullptr;
+    rts::SimSession*                    sim                  = nullptr;
+    rts::ReplayRecorder*                recorder             = nullptr;
+    lockstep::Tick                      last_exec_tick       = 0;
+    std::vector<lockstep::CmdPacket>    last_exec_cmds;
+    std::vector<lockstep::CmdPacket>    ai_cmd_scratch;
+    double                              last_sensor_ms       = 0.0;
 };
 
 struct MatchSession {
-    bool                  active       = false;
-    bool                  relay_active = false;
+    bool                  active         = false;
+    bool                  relay_active   = false;
+    MatchMode             mode           = MatchMode::Play;
+    bool                  paused         = false;
+    float                 playback_speed = 1.0f;
+    double                step_accum     = 0.0;
     MatchLaunchInfo       launch;
     GameSimContext        ctx;
     lockstep::RelayServer relay;
     rts::SimSession       sim;
+    rts::ReplayRecorder   recorder;
+    rts::ReplayPlayer     replay_player;
+    AiRunner              ai_runner;
+    MatchPerfStats        perf;
 };
 
 bool game_match_start(
@@ -113,6 +146,37 @@ bool game_match_start(
     const std::vector<uint32_t>& unit_mesh_ids,
     uint32_t trimsheet_id,
     std::string* err_out = nullptr);
+
+bool game_match_start_spectator(
+    MatchSession* match,
+    const std::string& host_ip,
+    uint16_t match_port,
+    const std::string& map_name,
+    const rts::HeightMapAsset* terrain,
+    const std::vector<uint32_t>& unit_mesh_ids,
+    uint32_t trimsheet_id,
+    std::string* err_out = nullptr);
+
+bool game_match_start_replay(
+    MatchSession* match,
+    const rts::ReplayData& replay,
+    const rts::HeightMapAsset* terrain,
+    const std::vector<uint32_t>& unit_mesh_ids,
+    uint32_t trimsheet_id,
+    std::string* err_out = nullptr);
+
+bool game_match_start_scenario(
+    MatchSession* match,
+    const ScenarioDef& scenario,
+    double center_x,
+    double center_z,
+    const rts::HeightMapAsset* terrain,
+    const std::vector<uint32_t>& unit_mesh_ids,
+    uint32_t trimsheet_id,
+    std::string* err_out = nullptr);
+
+bool game_match_save_replay(const MatchSession* match, const std::string& path);
+bool game_match_seek_replay(MatchSession* match, lockstep::Tick target_tick);
 
 void game_match_step(MatchSession* match, double dt);
 void game_match_shutdown(MatchSession* match);

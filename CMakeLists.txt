@@ -119,6 +119,7 @@ add_library(rts_engine STATIC
     engine/core/sim.cpp
     engine/sim/movement.cpp
     engine/sim/sensors.cpp
+    engine/sim/replay.cpp
     engine/assets/asset_loader.cpp
     engine/editor/model_viewer.cpp
     engine/render/shadows.cpp
@@ -176,6 +177,8 @@ add_executable(rts_game
     game/main.cpp
     game/deck.cpp
     game/lobby.cpp
+    game/ai_script.cpp
+    game/scenario.cpp
     game/game_sim.cpp
 )
 target_include_directories(rts_game PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/game)
@@ -209,6 +212,8 @@ target_include_directories(cook_msdf PRIVATE ${stb_SOURCE_DIR})
 add_executable(bench_sensors
     tools/bench_sensors.cpp
     game/deck.cpp
+    game/ai_script.cpp
+    game/scenario.cpp
     game/game_sim.cpp
 )
 target_include_directories(bench_sensors PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/game)

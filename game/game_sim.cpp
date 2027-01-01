@@ -3,6 +3,7 @@
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <string>
 
@@ -10,12 +11,19 @@ namespace game {
 
 namespace {
 
+using Clock = std::chrono::steady_clock;
+
 void sys_air_movement(
     void* user_ctx, lockstep::Frame* frame,
-    std::span<const lockstep::CmdPacket> tick_cmds, double fixed_dt, bool)
+    std::span<const lockstep::CmdPacket> tick_cmds, double fixed_dt, bool is_resimulating)
 {
     auto* ctx = static_cast<GameSimContext*>(user_ctx);
     if (!ctx) return;
+
+    if (!is_resimulating) {
+        ctx->last_exec_tick = frame->tick;
+        ctx->last_exec_cmds.assign(tick_cmds.begin(), tick_cmds.end());
+    }
 
     for (const auto& pkt : tick_cmds) {
         if (pkt.cmd_type == kCmdSpawnUnit) {
@@ -111,6 +119,7 @@ void sys_sensors(
     auto* ctx = static_cast<GameSimContext*>(user_ctx);
     if (!ctx) return;
 
+    const auto t0 = Clock::now();
     rts::SensorStepConfig cfg{};
     cfg.team_layer_base    = kPhysicsLayerTeamBase;
     cfg.track_memory_ticks = static_cast<uint32_t>(std::max(1.0, std::round(5.0 / std::max(fixed_dt, 1e-3))));
@@ -118,70 +127,62 @@ void sys_sensors(
     cfg.eye_offset_m       = 2.0;
 
     rts::sensors_step_frame(frame, ctx->terrain, &ctx->los_index, cfg, &ctx->sensor_scratch, ctx->sensor_profile);
+    ctx->last_sensor_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
 }
 
-void interp_quat(const lockstep::SimTransform* p, const lockstep::SimTransform& c, float t,
-                 float* qx, float* qy, float* qz, float* qw) {
-    if (!p) { *qx = c.qx; *qy = c.qy; *qz = c.qz; *qw = c.qw; return; }
-    float bx = c.qx, by = c.qy, bz = c.qz, bw = c.qw;
-    if (p->qx * bx + p->qy * by + p->qz * bz + p->qw * bw < 0.0f) {
-        bx = -bx; by = -by; bz = -bz; bw = -bw;
+void on_match_started(void* user_ctx, const lockstep::MatchStartMsg* msg) {
+    auto* ctx = static_cast<GameSimContext*>(user_ctx);
+    if (!ctx || !msg || !ctx->sim || !ctx->recorder || !ctx->recorder->active) return;
+
+    if (msg->start_tick != 0) {
+        // Late-join snapshot sessions lack ticks 1..start_tick, so disable from-tick-0 replay recording.
+        ctx->recorder->active = false;
+        return;
     }
-    float rx = p->qx + (bx - p->qx) * t;
-    float ry = p->qy + (by - p->qy) * t;
-    float rz = p->qz + (bz - p->qz) * t;
-    float rw = p->qw + (bw - p->qw) * t;
-    float len = std::sqrt(rx * rx + ry * ry + rz * rz + rw * rw);
-    if (len > 1e-6f) { *qx = rx / len; *qy = ry / len; *qz = rz / len; *qw = rw / len; }
-    else             { *qx = 0.0f; *qy = 0.0f; *qz = 0.0f; *qw = 1.0f; }
+
+    ctx->recorder->data.header.initial_seed = msg->initial_seed;
+    ctx->recorder->data.header.player_count = msg->player_count;
+    ctx->recorder->data.header.tick_rate_hz = ctx->sim->world.config.sim.tick_rate_hz;
+    ctx->recorder->data.header.schema_hash  = ctx->sim->world.schema.schema_hash;
 }
 
-} // namespace
+void on_tick_verified(void* user_ctx, const lockstep::Frame* verified_frame) {
+    auto* ctx = static_cast<GameSimContext*>(user_ctx);
+    if (!ctx || !verified_frame || !ctx->sim || !ctx->recorder || !ctx->recorder->active) return;
 
-bool game_match_start(
+    const lockstep::Tick tick = verified_frame->tick;
+    if (ctx->sim->world.config.mode == lockstep::SessionMode::Offline) {
+        std::span<const lockstep::CmdPacket> cmds{};
+        if (ctx->last_exec_tick == tick) {
+            cmds = ctx->last_exec_cmds;
+        }
+        rts::replay_recorder_record_tick(ctx->recorder, tick, cmds);
+    } else {
+        // world.cpp invokes on_tick_verified before pruning confirmed_cmds[tick], so relay-confirmed
+        // commands are still intact here and never duplicated across rollbacks.
+        const auto& conf = ctx->sim->world.confirmed_cmds;
+        const auto  it   = conf.find(tick);
+        if (it != conf.end()) {
+            rts::replay_recorder_record_tick(ctx->recorder, tick, it->second);
+        } else {
+            rts::replay_recorder_record_tick(ctx->recorder, tick, {});
+        }
+    }
+}
+
+bool init_sim_world(
     MatchSession* match,
-    const MatchLaunchInfo& launch,
-    const rts::HeightMapAsset* terrain,
-    const std::vector<uint32_t>& unit_mesh_ids,
-    uint32_t trimsheet_id,
+    lockstep::WorldConfig wcfg,
     std::string* err_out)
 {
-    game_match_shutdown(match);
-
-    match->launch            = launch;
-    match->ctx               = {};
-    match->ctx.unit_mesh_ids = unit_mesh_ids;
-    match->ctx.trimsheet_id  = trimsheet_id;
-    match->ctx.terrain       = terrain;
-    rts::terrain_los_build(&match->ctx.los_index, terrain);
-
-    const bool online = launch.players.size() > 1;
-    if (online && launch.is_host) {
-        lockstep::RelayConfig rcfg{};
-        rcfg.sim.initial_seed       = launch.match_seed;
-        rcfg.net.listen_port        = launch.match_port;
-        rcfg.net.allow_without_auth = 2;
-        rcfg.expected_players       = static_cast<uint8_t>(launch.players.size());
-        rcfg.auto_start             = true;
-        if (!lockstep::relay_init(&match->relay, rcfg, err_out)) {
-            return false;
-        }
-        match->relay_active = true;
-    }
-
-    lockstep::WorldConfig wcfg{};
-    wcfg.sim.initial_seed       = launch.match_seed;
-    wcfg.mode                   = online ? lockstep::SessionMode::Online : lockstep::SessionMode::Offline;
-    wcfg.net.server_address     = online ? match->launch.host_ip.c_str() : nullptr;
-    wcfg.net.server_port        = online ? launch.match_port : 0;
-    wcfg.net.allow_without_auth = 2;
     wcfg.hooks.user_ctx         = &match->ctx;
+    wcfg.hooks.on_match_started = on_match_started;
+    wcfg.hooks.on_tick_verified = on_tick_verified;
     for (uint32_t t = 0; t < rts::kSensorMaxTeams; ++t) {
         wcfg.physics.layer_collision_masks[kPhysicsLayerTeamBase + t] = 0;
     }
 
     if (!rts::sim_init(&match->sim, wcfg, err_out)) {
-        game_match_shutdown(match);
         return false;
     }
 
@@ -230,6 +231,212 @@ bool game_match_start(
 
     if (!rts::sim_start(&match->sim)) {
         if (err_out) *err_out = "sim_start failed";
+        rts::sim_shutdown(&match->sim);
+        return false;
+    }
+
+    return true;
+}
+
+void begin_session_recorder(MatchSession* match, const std::string& map_name, uint8_t player_count) {
+    rts::ReplayHeader hdr{};
+    rts::replay_header_set_map(&hdr, map_name);
+    hdr.initial_seed = match->sim.world.config.sim.initial_seed;
+    hdr.tick_rate_hz = match->sim.world.config.sim.tick_rate_hz;
+    hdr.player_count = player_count;
+    hdr.total_ticks  = 0;
+    hdr.schema_hash  = match->sim.world.schema.schema_hash;
+    rts::replay_recorder_begin(&match->recorder, hdr);
+}
+
+void update_perf_stats(MatchSession* match, double tick_ms) {
+    if (!match) return;
+    if (tick_ms > 0.0) {
+        match->perf.last_tick_ms = tick_ms;
+        match->perf.avg_tick_ms  = (match->perf.avg_tick_ms <= 0.0)
+            ? tick_ms
+            : (match->perf.avg_tick_ms * 0.9 + tick_ms * 0.1);
+    }
+    match->perf.last_sensor_ms = match->ctx.last_sensor_ms;
+
+    const lockstep::Frame* cur = lockstep::world_current_frame(&match->sim.world);
+    if (!cur) return;
+    match->perf.unit_count = cur->alive_count;
+    if (const auto* intel = lockstep::frame_singleton_const<rts::TeamIntelState>(cur)) {
+        match->perf.tracks_t0 = intel->teams[0].count;
+        match->perf.tracks_t1 = intel->teams[1].count;
+    }
+}
+
+void interp_quat(const lockstep::SimTransform* p, const lockstep::SimTransform& c, float t,
+                 float* qx, float* qy, float* qz, float* qw) {
+    if (!p) { *qx = c.qx; *qy = c.qy; *qz = c.qz; *qw = c.qw; return; }
+    float bx = c.qx, by = c.qy, bz = c.qz, bw = c.qw;
+    if (p->qx * bx + p->qy * by + p->qz * bz + p->qw * bw < 0.0f) {
+        bx = -bx; by = -by; bz = -bz; bw = -bw;
+    }
+    float rx = p->qx + (bx - p->qx) * t;
+    float ry = p->qy + (by - p->qy) * t;
+    float rz = p->qz + (bz - p->qz) * t;
+    float rw = p->qw + (bw - p->qw) * t;
+    float len = std::sqrt(rx * rx + ry * ry + rz * rz + rw * rw);
+    if (len > 1e-6f) { *qx = rx / len; *qy = ry / len; *qz = rz / len; *qw = rw / len; }
+    else             { *qx = 0.0f; *qy = 0.0f; *qz = 0.0f; *qw = 1.0f; }
+}
+
+} // namespace
+
+bool game_match_start(
+    MatchSession* match,
+    const MatchLaunchInfo& launch,
+    const rts::HeightMapAsset* terrain,
+    const std::vector<uint32_t>& unit_mesh_ids,
+    uint32_t trimsheet_id,
+    std::string* err_out)
+{
+    game_match_shutdown(match);
+
+    match->mode              = MatchMode::Play;
+    match->paused            = false;
+    match->playback_speed    = 1.0f;
+    match->step_accum        = 0.0;
+    match->perf              = {};
+    match->launch            = launch;
+    match->ctx               = {};
+    match->ctx.unit_mesh_ids = unit_mesh_ids;
+    match->ctx.trimsheet_id  = trimsheet_id;
+    match->ctx.terrain       = terrain;
+    match->ctx.sim           = &match->sim;
+    match->ctx.recorder      = &match->recorder;
+    rts::terrain_los_build(&match->ctx.los_index, terrain);
+
+    const bool online = launch.players.size() > 1;
+    if (online && launch.is_host) {
+        lockstep::RelayConfig rcfg{};
+        rcfg.sim.initial_seed       = launch.match_seed;
+        rcfg.net.listen_port        = launch.match_port;
+        rcfg.net.allow_without_auth = 2;
+        rcfg.expected_players       = static_cast<uint8_t>(launch.players.size());
+        rcfg.auto_start             = true;
+        if (!lockstep::relay_init(&match->relay, rcfg, err_out)) {
+            return false;
+        }
+        match->relay_active = true;
+    }
+
+    lockstep::WorldConfig wcfg{};
+    wcfg.sim.initial_seed       = launch.match_seed;
+    wcfg.mode                   = online ? lockstep::SessionMode::Online : lockstep::SessionMode::Offline;
+    wcfg.net.server_address     = online ? match->launch.host_ip.c_str() : nullptr;
+    wcfg.net.server_port        = online ? launch.match_port : 0;
+    wcfg.net.allow_without_auth = 2;
+
+    if (!init_sim_world(match, wcfg, err_out)) {
+        game_match_shutdown(match);
+        return false;
+    }
+
+    const uint8_t pcount = static_cast<uint8_t>(std::max<size_t>(1, launch.players.size()));
+    begin_session_recorder(match, launch.map_name, pcount);
+
+    match->active = true;
+    return true;
+}
+
+bool game_match_start_spectator(
+    MatchSession* match,
+    const std::string& host_ip,
+    uint16_t match_port,
+    const std::string& map_name,
+    const rts::HeightMapAsset* terrain,
+    const std::vector<uint32_t>& unit_mesh_ids,
+    uint32_t trimsheet_id,
+    std::string* err_out)
+{
+    game_match_shutdown(match);
+
+    match->mode              = MatchMode::SpectatorLive;
+    match->paused            = false;
+    match->playback_speed    = 1.0f;
+    match->step_accum        = 0.0;
+    match->perf              = {};
+    match->launch            = {};
+    match->launch.map_name   = map_name;
+    match->launch.is_host    = false;
+    match->launch.host_ip    = host_ip;
+    match->launch.match_port = match_port;
+    match->launch.local_slot = 0;
+
+    match->ctx               = {};
+    match->ctx.unit_mesh_ids = unit_mesh_ids;
+    match->ctx.trimsheet_id  = trimsheet_id;
+    match->ctx.terrain       = terrain;
+    match->ctx.sim           = &match->sim;
+    match->ctx.recorder      = &match->recorder;
+    rts::terrain_los_build(&match->ctx.los_index, terrain);
+
+    lockstep::WorldConfig wcfg{};
+    wcfg.mode                   = lockstep::SessionMode::Spectator;
+    wcfg.net.server_address     = match->launch.host_ip.c_str();
+    wcfg.net.server_port        = match_port;
+    wcfg.net.allow_without_auth = 2;
+
+    if (!init_sim_world(match, wcfg, err_out)) {
+        game_match_shutdown(match);
+        return false;
+    }
+
+    begin_session_recorder(match, map_name, 0);
+
+    match->active = true;
+    return true;
+}
+
+bool game_match_start_replay(
+    MatchSession* match,
+    const rts::ReplayData& replay,
+    const rts::HeightMapAsset* terrain,
+    const std::vector<uint32_t>& unit_mesh_ids,
+    uint32_t trimsheet_id,
+    std::string* err_out)
+{
+    game_match_shutdown(match);
+
+    match->mode              = MatchMode::Replay;
+    match->paused            = false;
+    match->playback_speed    = 1.0f;
+    match->step_accum        = 0.0;
+    match->perf              = {};
+    match->launch            = {};
+    match->launch.map_name   = replay.header.map_name;
+    match->launch.match_seed = replay.header.initial_seed;
+    match->launch.is_host    = true;
+    match->launch.local_slot = 0;
+
+    match->ctx               = {};
+    match->ctx.unit_mesh_ids = unit_mesh_ids;
+    match->ctx.trimsheet_id  = trimsheet_id;
+    match->ctx.terrain       = terrain;
+    match->ctx.sim           = &match->sim;
+    match->ctx.recorder      = nullptr;
+    rts::terrain_los_build(&match->ctx.los_index, terrain);
+
+    rts::replay_player_init(&match->replay_player, replay);
+    match->recorder.active = false;
+
+    lockstep::WorldConfig wcfg{};
+    wcfg.sim.initial_seed = replay.header.initial_seed;
+    wcfg.sim.tick_rate_hz = (replay.header.tick_rate_hz > 0) ? replay.header.tick_rate_hz : 20u;
+    wcfg.mode             = lockstep::SessionMode::Offline;
+
+    if (!init_sim_world(match, wcfg, err_out)) {
+        game_match_shutdown(match);
+        return false;
+    }
+
+    if (replay.header.schema_hash != 0 &&
+        replay.header.schema_hash != match->sim.world.schema.schema_hash) {
+        if (err_out) *err_out = "Replay schema hash mismatch";
         game_match_shutdown(match);
         return false;
     }
@@ -238,10 +445,192 @@ bool game_match_start(
     return true;
 }
 
+bool game_match_start_scenario(
+    MatchSession* match,
+    const ScenarioDef& scenario,
+    double center_x,
+    double center_z,
+    const rts::HeightMapAsset* terrain,
+    const std::vector<uint32_t>& unit_mesh_ids,
+    uint32_t trimsheet_id,
+    std::string* err_out)
+{
+    game_match_shutdown(match);
+
+    const std::string map_name = scenario.map_name ? scenario.map_name : "";
+
+    match->mode              = MatchMode::Scenario;
+    match->paused            = false;
+    match->playback_speed    = 1.0f;
+    match->step_accum        = 0.0;
+    match->perf              = {};
+    match->launch            = {};
+    match->launch.map_name   = map_name;
+    match->launch.match_seed = scenario.seed;
+    match->launch.is_host    = true;
+    match->launch.local_slot = 0;
+
+    match->ctx               = {};
+    match->ctx.unit_mesh_ids = unit_mesh_ids;
+    match->ctx.trimsheet_id  = trimsheet_id;
+    match->ctx.terrain       = terrain;
+    match->ctx.sim           = &match->sim;
+    match->ctx.recorder      = &match->recorder;
+    rts::terrain_los_build(&match->ctx.los_index, terrain);
+
+    AiScript script{};
+    scenario_build_script(scenario, center_x, center_z, &script);
+    ai_runner_init(&match->ai_runner, script);
+
+    lockstep::WorldConfig wcfg{};
+    wcfg.sim.initial_seed = scenario.seed;
+    wcfg.mode             = lockstep::SessionMode::Offline;
+
+    if (!init_sim_world(match, wcfg, err_out)) {
+        game_match_shutdown(match);
+        return false;
+    }
+
+    begin_session_recorder(match, map_name, 2);
+
+    match->active = true;
+    return true;
+}
+
+bool game_match_save_replay(const MatchSession* match, const std::string& path) {
+    if (!match) return false;
+    if (match->mode == MatchMode::Replay) {
+        return rts::replay_save(match->replay_player.data, path);
+    }
+    if (!match->recorder.active && match->recorder.data.header.total_ticks == 0) {
+        return false;
+    }
+    return rts::replay_save(match->recorder.data, path);
+}
+
+bool game_match_seek_replay(MatchSession* match, lockstep::Tick target_tick) {
+    if (!match || !match->active || match->mode != MatchMode::Replay) return false;
+
+    const rts::ReplayHeader& hdr    = match->replay_player.data.header;
+    const lockstep::Tick     clamped = std::min(target_tick, hdr.total_ticks);
+    const bool               was_paused  = match->paused;
+    const float              saved_speed = match->playback_speed;
+
+    // Restart simulation from tick 0 while preserving cached terrain LOS index and replay data.
+    rts::sim_shutdown(&match->sim);
+    match->ctx.last_exec_tick = 0;
+    match->ctx.last_exec_cmds.clear();
+    match->ctx.last_sensor_ms = 0.0;
+
+    lockstep::WorldConfig wcfg{};
+    wcfg.sim.initial_seed = hdr.initial_seed;
+    wcfg.sim.tick_rate_hz = (hdr.tick_rate_hz > 0) ? hdr.tick_rate_hz : 20u;
+    wcfg.mode             = lockstep::SessionMode::Offline;
+
+    if (!init_sim_world(match, wcfg, nullptr)) {
+        match->active = false;
+        return false;
+    }
+
+    rts::replay_player_reset(&match->replay_player);
+    match->paused               = was_paused;
+    match->playback_speed       = saved_speed;
+    match->replay_player.paused = was_paused;
+    match->replay_player.speed  = saved_speed;
+    match->step_accum           = 0.0;
+    match->perf                 = {};
+
+    for (lockstep::Tick t = 1; t <= clamped; ++t) {
+        auto cmds = rts::replay_player_cmds_for_tick(&match->replay_player, t);
+        for (const auto& pkt : cmds) {
+            rts::sim_submit_cmd(&match->sim, pkt);
+        }
+        if (!lockstep::world_step_one_tick(&match->sim.world)) {
+            return false;
+        }
+    }
+
+    match->replay_player.finished = (clamped >= hdr.total_ticks);
+    match->sim.world.accumulator  = 0.0;
+    update_perf_stats(match, 0.0);
+    return true;
+}
+
 void game_match_step(MatchSession* match, double dt) {
     if (!match || !match->active) return;
-    if (match->relay_active) lockstep::relay_poll(&match->relay);
-    rts::sim_step(&match->sim, dt);
+
+    if (match->mode == MatchMode::Play || match->mode == MatchMode::SpectatorLive) {
+        if (match->relay_active) lockstep::relay_poll(&match->relay);
+        const lockstep::Tick before = match->sim.world.current_tick;
+        const auto           t0     = Clock::now();
+        rts::sim_step(&match->sim, dt);
+        const double         ms     = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+        const lockstep::Tick after  = match->sim.world.current_tick;
+        if (after > before) {
+            update_perf_stats(match, ms / static_cast<double>(after - before));
+        }
+        return;
+    }
+
+    if (match->mode == MatchMode::Replay) {
+        match->replay_player.paused = match->paused;
+        match->replay_player.speed  = match->playback_speed;
+        if (match->replay_player.finished) return;
+    }
+    if (match->paused) return;
+
+    const double   speed     = std::clamp(static_cast<double>(match->playback_speed), 0.05, 16.0);
+    const double   fixed_dt  = lockstep::fixed_dt(match->sim.world.config.sim);
+    const uint32_t max_steps = std::max<uint32_t>(8u, static_cast<uint32_t>(std::ceil(speed * 4.0)));
+
+    if (dt > 0.0) {
+        match->step_accum += std::min(dt, 0.25) * speed;
+    }
+
+    uint32_t steps = 0;
+    while (match->step_accum >= fixed_dt && steps < max_steps) {
+        const lockstep::Tick next_tick = match->sim.world.current_tick + 1u;
+
+        if (match->mode == MatchMode::Replay) {
+            if (next_tick > match->replay_player.data.header.total_ticks) {
+                match->replay_player.finished = true;
+                match->step_accum             = 0.0;
+                break;
+            }
+            auto cmds = rts::replay_player_cmds_for_tick(&match->replay_player, next_tick);
+            for (const auto& pkt : cmds) {
+                rts::sim_submit_cmd(&match->sim, pkt);
+            }
+        } else {
+            const lockstep::Frame* cur = lockstep::world_current_frame(&match->sim.world);
+            ai_runner_step_tick(&match->ai_runner, next_tick, cur, &match->ctx.ai_cmd_scratch);
+            for (const auto& pkt : match->ctx.ai_cmd_scratch) {
+                rts::sim_submit_cmd(&match->sim, pkt);
+            }
+        }
+
+        const auto   t0      = Clock::now();
+        const bool   ok      = lockstep::world_step_one_tick(&match->sim.world);
+        const double tick_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+        if (!ok) {
+            match->step_accum = std::min(match->step_accum, fixed_dt * 0.99);
+            break;
+        }
+        update_perf_stats(match, tick_ms);
+
+        match->step_accum -= fixed_dt;
+        ++steps;
+
+        if (match->mode == MatchMode::Replay &&
+            next_tick >= match->replay_player.data.header.total_ticks) {
+            match->replay_player.finished = true;
+            match->step_accum             = 0.0;
+            break;
+        }
+    }
+
+    // Keep world accumulator synced so world_render_alpha interpolates smoothly across playback speeds.
+    match->sim.world.accumulator = std::clamp(match->step_accum, 0.0, fixed_dt);
 }
 
 void game_match_shutdown(MatchSession* match) {
@@ -251,7 +640,10 @@ void game_match_shutdown(MatchSession* match) {
         lockstep::relay_shutdown(&match->relay);
         match->relay_active = false;
     }
-    match->active = false;
+    match->recorder.active = false;
+    match->active          = false;
+    match->paused          = false;
+    match->step_accum      = 0.0;
 }
 
 void game_sim_filter_visible_scene(
