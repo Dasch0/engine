@@ -38,6 +38,7 @@ struct AiRunner {
     size_t                                         cursor = 0;
     std::unordered_map<uint32_t, lockstep::Entity> tag_to_entity;
     std::vector<uint32_t>                          pending_spawn_tags;
+    std::vector<AiEvent>                           deferred_events;
     std::unordered_set<uint32_t>                   bound_entities;
 };
 

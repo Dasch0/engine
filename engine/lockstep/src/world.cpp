@@ -712,6 +712,38 @@ bool world_step_one_tick(World* world) {
     return true;
 }
 
+bool world_step_offline_cmds(World* world, std::span<const CmdPacket> cmds) {
+    if (!world || !world->started || !world->match_started ||
+        world->config.mode != SessionMode::Offline) {
+        return false;
+    }
+
+    const Tick next_tick = world->current_tick + 1u;
+    world->stats.stalled = false;
+
+    std::vector<CmdPacket> batch;
+    batch.reserve(cmds.size());
+    for (CmdPacket cmd : cmds) {
+        if (cmd.byte_len > kMaxCmdBytes) {
+            continue;
+        }
+        cmd.tick = next_tick;
+        batch.push_back(cmd);
+    }
+
+    const Frame* prev = ring_slot_const(world, world->current_tick);
+    Frame* dst = ring_slot_mut(world, next_tick);
+    frame_copy(dst, prev);
+    dst->tick = next_tick;
+    bind_live_physics_slot(world, dst);
+
+    execute_systems(world, dst, batch, false);
+    world->current_tick = next_tick;
+    finalize_verified_tick(world, next_tick);
+    update_telemetry(world);
+    return true;
+}
+
 void world_step(World* world, double real_dt) {
     if (!world || !world->started) {
         return;

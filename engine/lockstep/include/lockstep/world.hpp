@@ -162,6 +162,10 @@ void world_step(World* world, double real_dt);
 /// Forces a single fixed-timestep tick (useful for deterministic headless stepping).
 bool world_step_one_tick(World* world);
 
+/// Steps one Offline tick directly with `cmds`, preserving each packet's `player_id`
+/// and bypassing the per-client `kMaxCmdsPerTickMessage` submission cap.
+bool world_step_offline_cmds(World* world, std::span<const CmdPacket> cmds);
+
 /// Serializes the latest relay-verified Frame (ECS + FrameHeap + Jolt state) into `out_bytes`.
 bool world_save_snapshot(const World* world,
                          std::vector<std::uint8_t>* out_bytes,

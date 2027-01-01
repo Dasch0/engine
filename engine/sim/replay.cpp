@@ -66,7 +66,7 @@ void replay_recorder_record_tick(
 
 bool replay_save(const ReplayData& data, const std::string& path) {
     namespace fs = std::filesystem;
-    if (path.empty()) return false;
+    if (path.empty() || data.batches.size() > kReplayMaxBatches) return false;
 
     const fs::path fpath(path);
     if (fpath.has_parent_path()) {
@@ -88,6 +88,7 @@ bool replay_save(const ReplayData& data, const std::string& path) {
     if (!write_pod(os, batch_count)) return false;
 
     for (const ReplayTickBatch& batch : data.batches) {
+        if (batch.cmds.size() > kReplayMaxCmdsPerTick) return false;
         if (!write_pod(os, batch.tick)) return false;
         const uint16_t cmd_count = static_cast<uint16_t>(batch.cmds.size());
         if (!write_pod(os, cmd_count)) return false;
@@ -124,7 +125,7 @@ bool replay_load(const std::string& path, ReplayData* out) {
     loaded.header.map_name[sizeof(loaded.header.map_name) - 1] = '\0';
 
     uint32_t batch_count = 0;
-    if (!read_pod(is, &batch_count)) return false;
+    if (!read_pod(is, &batch_count) || batch_count > kReplayMaxBatches) return false;
 
     loaded.batches.reserve(batch_count);
     lockstep::Tick prev_tick = 0;
@@ -132,7 +133,8 @@ bool replay_load(const std::string& path, ReplayData* out) {
         ReplayTickBatch batch{};
         uint16_t cmd_count = 0;
         if (!read_pod(is, &batch.tick) || !read_pod(is, &cmd_count)) return false;
-        if (bi > 0 && batch.tick < prev_tick) return false;
+        if (batch.tick == 0 || batch.tick <= prev_tick) return false;
+        if (cmd_count > kReplayMaxCmdsPerTick) return false;
         prev_tick = batch.tick;
 
         batch.cmds.reserve(cmd_count);
@@ -179,8 +181,6 @@ void replay_player_init(ReplayPlayer* player, const ReplayData& data) {
     if (!player) return;
     player->data     = data;
     player->cursor   = 0;
-    player->paused   = false;
-    player->speed    = 1.0f;
     player->finished = (data.header.total_ticks == 0);
 }
 

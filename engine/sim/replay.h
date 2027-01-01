@@ -11,8 +11,10 @@
 
 namespace rts {
 
-inline constexpr uint32_t kReplayMagic   = 0x594C5052u; // "RPLY"
-inline constexpr uint32_t kReplayVersion = 1u;
+inline constexpr uint32_t kReplayMagic          = 0x594C5052u; // "RPLY"
+inline constexpr uint32_t kReplayVersion        = 1u;
+inline constexpr uint32_t kReplayMaxBatches     = 1000000u;
+inline constexpr uint16_t kReplayMaxCmdsPerTick = 4096u;
 
 struct ReplayHeader {
     char           map_name[64] = {};
@@ -26,7 +28,7 @@ struct ReplayHeader {
 static_assert(sizeof(ReplayHeader) == 96 && std::is_trivially_copyable_v<ReplayHeader>);
 
 struct ReplayTickBatch {
-    lockstep::Tick                  tick = 0;
+    lockstep::Tick                   tick = 0;
     std::vector<lockstep::CmdPacket> cmds;
 };
 
@@ -45,8 +47,6 @@ struct ReplayRecorder {
 struct ReplayPlayer {
     ReplayData data;
     size_t     cursor   = 0;
-    bool       paused   = false;
-    float      speed    = 1.0f;
     bool       finished = false;
 };
 
