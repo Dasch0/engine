@@ -99,6 +99,26 @@
 - `air_mover_step_unit(SimTransform*, AirMoverComp*, MoveOrderComp*, const AirMoverSpec&, const HeightMapAsset* terrain, double dt) -> void`: steps one air unit deterministically with terrain-following lookahead, thrust spool/curve, yaw hysteresis, lateral drift, and pitch/roll attitude
 - `air_mover_step_frame(Frame*, const AirMoverSpec&, const HeightMapAsset* terrain, double dt) -> void`: steps all entities with `SimTransform`, `AirMoverComp`, and `MoveOrderComp`
 
+## sim/sensors.h
+
+- `SensorKind`: `Optical`, `Thermal`, `ActiveRadar`, `PassiveRwr`
+- `TrackQuality`: `None`, `EmissionPing`, `Detected`, `Identified`
+- `SignatureComp`: `{ optical, thermal, radar_rcs, em_emission }` (ECS component)
+- `SensorSlot`: `{ kind, enabled, max_range_m, cos_half_fov, sensitivity }` (`cos_half_fov <= -1` for 360-deg omni)
+- `SensorComp`: `{ slots[4], slot_count, team, active_radar_on }` (ECS component)
+- `TrackEntry`: `{ target_raw, last_seen_tick, last_x, last_y, last_z, quality, source_kind }`
+- `TeamIntelState`: fixed-capacity per-team track tables (`4` teams x `512` tracks, lockstep singleton)
+- `LosWitness`: `{ hx, hz, terrain_y, target_raw }` (temporal ridge cache for repeated per-unit fire-order LOS)
+- `TerrainLosIndex`: hierarchical power-of-two min/max mip pyramids for base and inset heightmap layers
+- `SensorStepConfig`: `{ query_layer_mask, team_layer_base, track_memory_ticks, stagger_ticks, eye_offset_m }`
+- `SensorScratch`: reusable transient buffers for 2D counting-sort cone grid, unspotted-cell counters, active emitters, O(1) track lookup, and symmetric LOS cache
+- `SensorProfileStats`: optional per-phase timing and counter breakdown
+- `terrain_los_build(TerrainLosIndex*, const HeightMapAsset*, uint32_t grid_dim = 512) -> void`: builds conservative min/max mip pyramids for base and inset layers
+- `terrain_los_trace(const HeightMapAsset*, const TerrainLosIndex*, ax, ay, az, bx, by, bz, double* out_hit_t = nullptr) -> bool`: flat-plane hierarchical min/max pyramid DDA LOS (no planetary curvature); writes hit fraction `[0..1]` if blocked
+- `sensors_has_los(const Frame*, const HeightMapAsset*, const TerrainLosIndex*, Entity a, Entity b, double eye_offset_m = 2.0, LosWitness* witness = nullptr) -> bool`: exact per-unit LOS query for weapon firing orders with optional temporal ridge witness
+- `sensors_step_frame(Frame*, const HeightMapAsset*, const TerrainLosIndex*, const SensorStepConfig&, SensorScratch* scratch = nullptr, SensorProfileStats* stats = nullptr) -> void`: builds flat 2D counting-sort grid, traverses cone-culled unspotted cells + active-emitter RWR pass, checks cached pyramid LOS, and updates `TeamIntelState`
+- `team_intel_find(const TeamIntelState*, uint8_t team, Entity target) -> const TrackEntry*`: returns active or decaying track entry for `target`, or `nullptr`
+
 ## assets/asset_loader.h
 
 - `assets_init(AssetStore*, const std::string& content_root) -> void`
@@ -166,6 +186,6 @@
 - `ui_consume_bindings_changed(UiSystem*) -> bool`
 - `ui_sync_model_viewer(UiSystem*, meshes, sel_mesh, trims, sel_trim, info_text, socket_names, socket_fx, sel_socket, show_sockets, show_grid, show_bounds) -> void`: updates Model Viewer dock state
 - `ui_sync_lobby(UiSystem*, is_leader, status, host_ip, host_port, maps, sel_map, map_label, deck_names, sel_deck, local_ready, players) -> void`: updates Lobby state
-- `ui_sync_match(UiSystem*, in_match, status, deploy_units, armed_unit_id) -> void`: updates in-match deploy bar state
+- `ui_sync_match(UiSystem*, in_match, status, deploy_units, armed_unit_id, sandbox_tools = false, active_team = 0, reveal_all = false) -> void`: updates in-match deploy bar and solo test controls
 - `ui_consume_editor_actions(UiSystem*, std::vector<UiEditorAction>* out) -> void`: drains queued editor UI commands
 - `ui_consume_match_actions(UiSystem*, std::vector<UiMatchAction>* out) -> void`: drains queued deck/lobby/match UI commands

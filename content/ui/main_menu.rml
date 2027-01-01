@@ -222,6 +222,8 @@
         <span class="info" data-if="match_status != ''">{{ match_status }}</span>
         <button class="compact" data-for="u : match_units" data-class-active="u.in_deck" data-event-click="match_arm_unit(u.id)">{{ u.label }}</button>
         <button class="compact" data-if="match_armed_id >= 0" data-event-click="match_arm_unit(-1)">Cancel</button>
+        <button class="compact" data-if="match_sandbox" data-class-active="match_team == 1" data-event-click="match_toggle_team()">{{ match_team == 0 ? 'Team: 1' : 'Team: 2' }}</button>
+        <button class="compact" data-if="match_sandbox" data-class-active="match_reveal_all" data-event-click="match_toggle_fog()">{{ match_reveal_all ? 'Reveal: On' : 'Reveal: Off' }}</button>
     </div>
 </body>
 </rml>

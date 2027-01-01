@@ -6,6 +6,7 @@
 #include "lobby.h"
 #include "lockstep/relay.hpp"
 #include "sim/movement.h"
+#include "sim/sensors.h"
 
 #include <cstdint>
 #include <string>
@@ -16,6 +17,10 @@ namespace game {
 inline constexpr uint16_t kCmdAirMove     = 1;
 inline constexpr uint16_t kCmdAirAltitude = 2;
 inline constexpr uint16_t kCmdSpawnUnit   = 3;
+inline constexpr uint16_t kCmdToggleRadar = 4;
+
+inline constexpr uint16_t kPhysicsLayerTeamBase = 1;
+inline constexpr uint32_t kSensorStaggerTicks   = 4;
 
 struct CmdAirMove {
     uint32_t entity_raw = 0;
@@ -38,6 +43,12 @@ struct CmdSpawnUnit {
     double   z           = 0.0;
 };
 
+struct CmdToggleRadar {
+    uint32_t entity_raw = 0;
+    uint8_t  enabled    = 0;
+    uint8_t  pad[3]     = {};
+};
+
 struct UnitMetaComp {
     uint16_t unit_def_id = 0;
     uint8_t  owner_slot  = 0;
@@ -45,32 +56,45 @@ struct UnitMetaComp {
 };
 
 struct AirUnitView {
-    lockstep::Entity  entity        = lockstep::kInvalidEntity;
-    uint16_t          unit_def_id   = 0;
-    uint8_t           owner_slot    = 0;
-    double            x             = 0.0;
-    double            y             = 0.0;
-    double            z             = 0.0;
-    double            ground_y      = 0.0;
-    float             qx            = 0.0f;
-    float             qy            = 0.0f;
-    float             qz            = 0.0f;
-    float             qw            = 1.0f;
-    double            vx            = 0.0;
-    double            vy            = 0.0;
-    double            vz            = 0.0;
-    double            alt_blend     = 1.0;
-    rts::AltitudeMode altitude_mode = rts::AltitudeMode::High;
-    bool              has_target    = false;
-    double            target_x      = 0.0;
-    double            target_z      = 0.0;
+    lockstep::Entity  entity          = lockstep::kInvalidEntity;
+    uint16_t          unit_def_id     = 0;
+    uint8_t           owner_slot      = 0;
+    double            x               = 0.0;
+    double            y               = 0.0;
+    double            z               = 0.0;
+    double            ground_y        = 0.0;
+    float             qx              = 0.0f;
+    float             qy              = 0.0f;
+    float             qz              = 0.0f;
+    float             qw              = 1.0f;
+    double            yaw             = 0.0;
+    double            vx              = 0.0;
+    double            vy              = 0.0;
+    double            vz              = 0.0;
+    double            alt_blend       = 1.0;
+    rts::AltitudeMode altitude_mode   = rts::AltitudeMode::High;
+    bool              has_target      = false;
+    double            target_x        = 0.0;
+    double            target_z        = 0.0;
+    bool              active_radar_on = false;
+    rts::SensorComp   sensors         = {};
+    rts::TrackQuality track_quality   = rts::TrackQuality::None;
+    rts::SensorKind   track_source    = rts::SensorKind::Optical;
+    uint32_t          track_age_ticks = 0;
+    bool              spotted         = false;
 };
 
 struct GameSimContext {
-    std::vector<uint32_t>      unit_mesh_ids;
-    uint32_t                   trimsheet_id = 0;
-    const rts::HeightMapAsset* terrain      = nullptr;
-    lockstep::PrototypeId      unit_proto   = lockstep::kInvalidPrototypeId;
+    std::vector<uint32_t>               unit_mesh_ids;
+    std::vector<lockstep::BodyPresetId> unit_body_presets; // Indexed by [team * unit_def_count + def_id]
+    uint32_t                            unit_def_count       = 0;
+    uint32_t                            trimsheet_id         = 0;
+    const rts::HeightMapAsset*          terrain              = nullptr;
+    rts::TerrainLosIndex                los_index;
+    lockstep::PrototypeId               unit_proto           = lockstep::kInvalidPrototypeId;
+    uint32_t                            sensor_stagger_ticks = kSensorStaggerTicks;
+    rts::SensorScratch                  sensor_scratch;
+    rts::SensorProfileStats*            sensor_profile       = nullptr;
 };
 
 struct MatchSession {
@@ -93,9 +117,17 @@ bool game_match_start(
 void game_match_step(MatchSession* match, double dt);
 void game_match_shutdown(MatchSession* match);
 
+void game_sim_filter_visible_scene(
+    const rts::SimSession* sim,
+    uint8_t viewer_team,
+    bool reveal_all,
+    rts::ExtractedScene* scene);
+
 void game_sim_list_air_units(
     const rts::SimSession* sim,
     const rts::HeightMapAsset* terrain,
+    uint8_t viewer_team,
+    bool reveal_all,
     std::vector<AirUnitView>* out);
 
 } // namespace game

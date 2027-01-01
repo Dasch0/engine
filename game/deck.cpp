@@ -2,12 +2,17 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 
 namespace game {
 
 namespace {
+
+float cos_deg(float deg) {
+    return std::cos(deg * 0.01745329252f);
+}
 
 std::vector<UnitDef> build_catalog() {
     rts::AirMoverSpec scout = rts::air_mover_default_helicopter();
@@ -20,7 +25,20 @@ std::vector<UnitDef> build_catalog() {
     scout.yaw_accel_rps2     = 3.40;
     scout.spool_tau_s        = 0.35;
 
-    rts::AirMoverSpec assault = rts::air_mover_default_helicopter();
+    rts::SignatureComp scout_sig{0.65f, 0.70f, 0.60f, 1.40f};
+    rts::SensorComp    scout_sen{};
+    scout_sen.slot_count = 3;
+    scout_sen.slots[0]   = {rts::SensorKind::Optical,     1, {}, 1100.0f, cos_deg(45.0f), 1.0f};
+    scout_sen.slots[1]   = {rts::SensorKind::ActiveRadar, 1, {}, 2000.0f, -1.0f,          1.0f};
+    scout_sen.slots[2]   = {rts::SensorKind::PassiveRwr,  1, {}, 2600.0f, -1.0f,          1.0f};
+
+    rts::AirMoverSpec  assault = rts::air_mover_default_helicopter();
+    rts::SignatureComp assault_sig{1.00f, 1.00f, 1.00f, 1.80f};
+    rts::SensorComp    assault_sen{};
+    assault_sen.slot_count = 3;
+    assault_sen.slots[0]   = {rts::SensorKind::Optical,     1, {},  800.0f, cos_deg(35.0f), 1.0f};
+    assault_sen.slots[1]   = {rts::SensorKind::ActiveRadar, 1, {}, 1700.0f, cos_deg(40.0f), 1.0f};
+    assault_sen.slots[2]   = {rts::SensorKind::PassiveRwr,  1, {}, 2200.0f, -1.0f,          1.0f};
 
     rts::AirMoverSpec heavy = rts::air_mover_default_helicopter();
     heavy.high_max_speed_mps = 74.0;
@@ -35,10 +53,16 @@ std::vector<UnitDef> build_catalog() {
     heavy.lateral_drag       = 1.05;
     heavy.max_roll_rad       = 0.44;
 
+    rts::SignatureComp heavy_sig{1.45f, 1.55f, 1.65f, 1.20f};
+    rts::SensorComp    heavy_sen{};
+    heavy_sen.slot_count = 2;
+    heavy_sen.slots[0]   = {rts::SensorKind::Optical,    1, {},  650.0f, cos_deg(30.0f), 1.0f};
+    heavy_sen.slots[1]   = {rts::SensorKind::PassiveRwr, 1, {}, 1800.0f, -1.0f,          1.0f};
+
     return {
-        { 0, "scout_heli",   "Scout Heli",   3.5f, scout   },
-        { 1, "assault_heli", "Assault Heli", 4.5f, assault },
-        { 2, "heavy_heli",   "Heavy Heli",   6.0f, heavy   },
+        { 0, "scout_heli",   "Scout Heli",   3.5f, scout,   scout_sig,   scout_sen   },
+        { 1, "assault_heli", "Assault Heli", 4.5f, assault, assault_sig, assault_sen },
+        { 2, "heavy_heli",   "Heavy Heli",   6.0f, heavy,   heavy_sig,   heavy_sen   },
     };
 }
 

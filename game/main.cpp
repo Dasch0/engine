@@ -78,9 +78,12 @@ void sync_match_ui(
     rts::UiSystem* ui,
     const game::MatchSession& match,
     const game::Deck& active_deck,
-    int armed_unit_id)
+    int armed_unit_id,
+    uint8_t active_team,
+    bool reveal_all)
 {
     std::string status;
+    const bool sandbox = match.active && match.launch.players.size() <= 1;
     if (match.active) {
         if (match.launch.players.size() > 1 && !match.sim.world.match_started) {
             status = "Waiting for peers...";
@@ -96,7 +99,65 @@ void sync_match_ui(
             units.push_back({static_cast<int>(def->id), def->label, false});
         }
     }
-    rts::ui_sync_match(ui, match.active, status, units, armed_unit_id);
+    rts::ui_sync_match(ui, match.active, status, units, armed_unit_id,
+                       sandbox, static_cast<int>(active_team), reveal_all);
+}
+
+void draw_sensor_cone(
+    rts::LineBatch* lb,
+    const rts::RtsCamera& cam,
+    const rts::HeightMapAsset* terrain,
+    const rts::TerrainLosIndex* los_idx,
+    const game::AirUnitView& u,
+    const rts::SensorSlot& slot,
+    Diligent::float4 col_edge,
+    Diligent::float4 col_arc)
+{
+    const bool omni   = (slot.cos_half_fov <= -0.999f);
+    const float half  = omni ? 3.14159265f : std::acos(std::clamp(slot.cos_half_fov, -1.0f, 1.0f));
+    const int   segs  = omni ? 48 : 32;
+    const double r    = static_cast<double>(slot.max_range_m);
+    const double eye_y = u.y + 2.0;
+
+    std::vector<Diligent::float3> pts;
+    pts.reserve(static_cast<size_t>(segs) + 1);
+
+    for (int i = 0; i <= segs; ++i) {
+        const double frac = static_cast<double>(i) / static_cast<double>(segs);
+        const double ang  = omni
+            ? (u.yaw + frac * 6.28318530718)
+            : (u.yaw - static_cast<double>(half) + frac * 2.0 * static_cast<double>(half));
+        const double ex   = u.x + std::sin(ang) * r;
+        const double ez   = u.z + std::cos(ang) * r;
+        const double egnd = terrain ? rts::heightmap_sample_m(terrain, ex, ez) : 0.0;
+        const double ey   = egnd + 8.0; // Low-altitude envelope horizon
+
+        double hit_t = 1.0;
+        rts::terrain_los_trace(terrain, los_idx, u.x, eye_y, u.z, ex, ey, ez, &hit_t);
+
+        const double px   = u.x + (ex - u.x) * hit_t;
+        const double pz   = u.z + (ez - u.z) * hit_t;
+        const double pgnd = terrain ? rts::heightmap_sample_m(terrain, px, pz) : 0.0;
+        pts.push_back({
+            static_cast<float>(px - cam.eye_x),
+            static_cast<float>(pgnd + 1.5 - cam.eye_y),
+            static_cast<float>(pz - cam.eye_z)
+        });
+    }
+
+    for (size_t i = 0; i + 1 < pts.size(); ++i) {
+        rts::lines_line_3d(lb, pts[i], pts[i + 1], 1.5f, col_arc, col_arc, true, true, 0.18f);
+    }
+
+    if (!omni && pts.size() >= 2) {
+        Diligent::float3 origin_rel{
+            static_cast<float>(u.x - cam.eye_x),
+            static_cast<float>(u.ground_y + 1.5 - cam.eye_y),
+            static_cast<float>(u.z - cam.eye_z)
+        };
+        rts::lines_line_3d(lb, origin_rel, pts.front(), 1.3f, col_edge, col_arc, true, true, 0.18f, 10.0f, 0.5f);
+        rts::lines_line_3d(lb, origin_rel, pts.back(),  1.3f, col_edge, col_arc, true, true, 0.18f, 10.0f, 0.5f);
+    }
 }
 
 Diligent::float3 quat_rotate_vec(float qx, float qy, float qz, float qw, Diligent::float3 v) {
@@ -165,6 +226,8 @@ int main() {
     const ActionId act_sun_l   = input_find_action(&input, "sun_ccw");
     const ActionId act_sun_r   = input_find_action(&input, "sun_cw");
     const ActionId act_alt     = input_find_action(&input, "toggle_altitude");
+    const ActionId act_radar   = input_find_action(&input, "toggle_radar");
+    const ActionId act_fog     = input_find_action(&input, "toggle_fog_debug");
     const ActionId act_sel_all = input_find_action(&input, "select_all");
 
     GpuContext gpu{};
@@ -208,6 +271,8 @@ int main() {
     game::MatchSession match{};
     game::Deck         match_deck{};
     int                armed_deploy_unit = -1;
+    uint8_t            active_team       = 0;
+    bool               reveal_all_debug  = false;
     double             lobby_flush_timer = 0.0;
     bool               prev_match_ready  = false;
 
@@ -225,7 +290,7 @@ int main() {
     std::vector<lockstep::Entity>  selected;
 
     sync_lobby_ui(&renderer.ui, lobby, avail_maps, decks, sel_deck);
-    sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit);
+    sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit, active_team, reveal_all_debug);
 
     auto end_match = [&]() {
         game::game_match_shutdown(&match);
@@ -236,8 +301,10 @@ int main() {
         selected.clear();
         air_units.clear();
         armed_deploy_unit = -1;
+        active_team       = 0;
+        reveal_all_debug  = false;
         prev_match_ready  = false;
-        sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit);
+        sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit, active_team, reveal_all_debug);
         ui_set_menu_open(&renderer.ui, true);
         ui_set_screen(&renderer.ui, 0);
     };
@@ -285,6 +352,8 @@ int main() {
         selected.clear();
         air_units.clear();
         armed_deploy_unit = -1;
+        active_team       = info.local_slot;
+        reveal_all_debug  = false;
         prev_match_ready  = match.sim.world.match_started;
 
         // Keep host lobby socket briefly open so remote clients finish receiving kMsgStart
@@ -296,7 +365,7 @@ int main() {
         }
 
         ui_set_menu_open(&renderer.ui, false);
-        sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit);
+        sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit, active_team, reveal_all_debug);
     };
 
     ExtractedScene              scene{};
@@ -381,7 +450,7 @@ int main() {
                                                        h_min, h_max, sample_h, &hx, &hy, &hz)) {
                                 game::CmdSpawnUnit cmd{};
                                 cmd.unit_def_id = static_cast<uint16_t>(armed_deploy_unit);
-                                cmd.owner_slot  = match.launch.local_slot;
+                                cmd.owner_slot  = active_team;
                                 cmd.x           = hx;
                                 cmd.z           = hz;
                                 sim_submit_cmd(&match.sim, lockstep::cmd_pack(game::kCmdSpawnUnit, cmd));
@@ -395,7 +464,7 @@ int main() {
                                 float y1 = std::max(lmb_start_y, lmb_cur_y);
                                 if (!shift) selected.clear();
                                 for (const auto& u : air_units) {
-                                    if (u.owner_slot != match.launch.local_slot) continue;
+                                    if (u.owner_slot != active_team) continue;
                                     float sx = 0.0f, sy = 0.0f;
                                     bool hit = false;
                                     if (project_world_to_window(camera, win_w, win_h, u.x, u.y, u.z, &sx, &sy)) {
@@ -414,7 +483,7 @@ int main() {
                                 lockstep::Entity best = lockstep::kInvalidEntity;
                                 float best_d2 = 34.0f * 34.0f;
                                 for (const auto& u : air_units) {
-                                    if (u.owner_slot != match.launch.local_slot) continue;
+                                    if (u.owner_slot != active_team) continue;
                                     float sx = 0.0f, sy = 0.0f;
                                     if (project_world_to_window(camera, win_w, win_h, u.x, u.y, u.z, &sx, &sy)) {
                                         float dx = sx - ev.button.x, dy = sy - ev.button.y;
@@ -455,7 +524,7 @@ int main() {
                     if (rmb_down && !orbiting && match.active && !model_viewer.active && !ui_block) {
                         if (armed_deploy_unit >= 0) {
                             armed_deploy_unit = -1;
-                            sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit);
+                            sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit, active_team, reveal_all_debug);
                         } else if (!selected.empty()) {
                             double hx = 0.0, hy = 0.0, hz = 0.0;
                             if (camera.raycast_terrain(ev.button.x, ev.button.y, win_w, win_h,
@@ -673,7 +742,20 @@ int main() {
                         break;
                     case UiMatchCmd::ArmDeployUnit:
                         armed_deploy_unit = (armed_deploy_unit == a.index) ? -1 : a.index;
-                        sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit);
+                        sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit, active_team, reveal_all_debug);
+                        break;
+                    case UiMatchCmd::ToggleTestTeam:
+                        if (match.active && match.launch.players.size() <= 1) {
+                            active_team = (active_team == 0) ? 1 : 0;
+                            selected.clear();
+                            sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit, active_team, reveal_all_debug);
+                        }
+                        break;
+                    case UiMatchCmd::ToggleFogDebug:
+                        if (match.active && match.launch.players.size() <= 1) {
+                            reveal_all_debug = !reveal_all_debug;
+                            sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit, active_team, reveal_all_debug);
+                        }
                         break;
                     case UiMatchCmd::LeaveMatch:
                         end_match();
@@ -707,7 +789,7 @@ int main() {
         if (input_pressed(&input, act_menu)) {
             if (match.active && !ui_is_menu_open(&renderer.ui) && armed_deploy_unit >= 0) {
                 armed_deploy_unit = -1;
-                sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit);
+                sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit, active_team, reveal_all_debug);
             } else if (match.active || model_viewer.active) {
                 ui_set_menu_open(&renderer.ui, !ui_is_menu_open(&renderer.ui));
             }
@@ -717,7 +799,7 @@ int main() {
             game::game_match_step(&match, dt);
             if (match.sim.world.match_started != prev_match_ready) {
                 prev_match_ready = match.sim.world.match_started;
-                sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit);
+                sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit, active_team, reveal_all_debug);
             }
         }
 
@@ -742,8 +824,12 @@ int main() {
                 if (input_pressed(&input, act_sel_all)) {
                     selected.clear();
                     for (const auto& u : air_units) {
-                        if (u.owner_slot == match.launch.local_slot) selected.push_back(u.entity);
+                        if (u.owner_slot == active_team) selected.push_back(u.entity);
                     }
+                }
+                if (input_pressed(&input, act_fog) && match.launch.players.size() <= 1) {
+                    reveal_all_debug = !reveal_all_debug;
+                    sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit, active_team, reveal_all_debug);
                 }
                 if (input_pressed(&input, act_alt) && !selected.empty()) {
                     AltitudeMode next_mode = AltitudeMode::Low;
@@ -760,6 +846,21 @@ int main() {
                         cmd.entity_raw    = e.raw;
                         cmd.altitude_mode = static_cast<uint8_t>(next_mode);
                         sim_submit_cmd(&match.sim, lockstep::cmd_pack(game::kCmdAirAltitude, cmd));
+                    }
+                }
+                if (input_pressed(&input, act_radar) && !selected.empty()) {
+                    uint8_t next_on = 1;
+                    for (const auto& u : air_units) {
+                        if (u.entity == selected[0]) {
+                            next_on = u.active_radar_on ? 0u : 1u;
+                            break;
+                        }
+                    }
+                    for (lockstep::Entity e : selected) {
+                        game::CmdToggleRadar cmd{};
+                        cmd.entity_raw = e.raw;
+                        cmd.enabled    = next_on;
+                        sim_submit_cmd(&match.sim, lockstep::cmd_pack(game::kCmdToggleRadar, cmd));
                     }
                 }
             }
@@ -782,21 +883,29 @@ int main() {
             camera.update(dt, sample_h);
             CameraView cam = camera_view_from_rts(camera, aspect);
             sim_extract_scene(&match.sim, camera.eye_x, camera.eye_y, camera.eye_z, &scene);
-            game::game_sim_list_air_units(&match.sim, match.ctx.terrain, &air_units);
+            game::game_sim_filter_visible_scene(&match.sim, active_team, reveal_all_debug, &scene);
+            game::game_sim_list_air_units(&match.sim, match.ctx.terrain, active_team, reveal_all_debug, &air_units);
+
+            const float  pulse            = 0.5f + 0.5f * std::sin(static_cast<float>(now_ms) * 0.008f);
+            const bool   per_unit_cones   = (selected.size() <= 4);
+            double       ens_sum_x        = 0.0;
+            double       ens_sum_z        = 0.0;
+            int          ens_count        = 0;
+            float        ens_opt_r        = 0.0f;
+            float        ens_rad_r        = 0.0f;
 
             renderer_render_frame(
                 &renderer, &gpu, &assets, settings, cam, scene, light_dir, has_terrain,
                 [&](LineBatch* lb) {
                     for (const auto& u : air_units) {
-                        bool owned = (u.owner_slot == match.launch.local_slot);
-                        bool sel   = owned && is_selected(selected, u.entity);
-                        bool high  = (u.altitude_mode == AltitudeMode::High);
-
-                        uint32_t hex_main = !owned ? 0xEF476F
-                            : high ? (sel ? 0xFFD166 : 0x4CC9F0)
-                                   : (sel ? 0x80FF72 : 0x2EC4B6);
-                        Diligent::float4 col_main   = lines_color_hex(hex_main, sel ? 0.95f : 0.78f);
-                        Diligent::float4 col_tether = lines_color_hex(hex_main, 0.45f);
+                        const bool owned     = (u.owner_slot == active_team);
+                        const bool sel       = owned && is_selected(selected, u.entity);
+                        const bool high      = (u.altitude_mode == AltitudeMode::High);
+                        const bool live_id   = owned || (u.spotted && u.track_quality == TrackQuality::Identified);
+                        const bool live_det  = !owned && u.spotted && u.track_quality == TrackQuality::Detected;
+                        const bool live_rwr  = !owned && u.spotted && u.track_quality == TrackQuality::EmissionPing;
+                        const bool stale     = !owned && !u.spotted && u.track_quality != TrackQuality::None;
+                        const bool debug_hid = !owned && !u.spotted && u.track_quality == TrackQuality::None;
 
                         Diligent::float3 pos_rel{
                             static_cast<float>(u.x - camera.eye_x),
@@ -809,11 +918,92 @@ int main() {
                             static_cast<float>(u.z - camera.eye_z)
                         };
 
+                        if (live_rwr) {
+                            Diligent::float4 col_rwr = lines_color_hex(0xFFB703, 0.70f + 0.25f * pulse);
+                            lines_ring_3d(lb, gnd_rel, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f},
+                                          12.0f + 6.0f * pulse, 1.6f, col_rwr, col_rwr,
+                                          0.0f, kLinesTau, true, true, 0.22f, 12.0f, 0.5f);
+                            Diligent::float2 screen_dp{};
+                            if (lines_project_world(lb, pos_rel, &screen_dp)) {
+                                Diligent::float2 b{screen_dp.x, screen_dp.y - 16.0f};
+                                lines_poly_2d(lb, b, 9.0f + 2.5f * pulse, 4, 0.0f, 1.8f, 1.0f,
+                                              col_rwr, lines_color_hex(0xFF5D8F, 0.25f));
+                            }
+                            continue;
+                        }
+
+                        if (live_det || stale || debug_hid) {
+                            const float fade = stale
+                                ? std::clamp(1.0f - static_cast<float>(u.track_age_ticks) / 150.0f, 0.18f, 0.70f)
+                                : (debug_hid ? 0.42f : 0.85f);
+                            const uint32_t hex = debug_hid ? 0x8D99AE : 0xEF476F;
+                            Diligent::float4 col = lines_color_hex(hex, fade);
+                            lines_ring_3d(lb, gnd_rel, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f},
+                                          7.5f, 1.4f, col, col, 0.0f, kLinesTau, true, true, 0.2f, 10.0f, 0.5f);
+                            lines_line_3d(lb, gnd_rel, pos_rel, 1.1f, lines_color_hex(hex, fade * 0.45f), col,
+                                          true, true, 0.2f, 10.0f, 0.5f);
+                            Diligent::float2 screen_dp{};
+                            if (lines_project_world(lb, pos_rel, &screen_dp)) {
+                                constexpr float kTriUpRot = 1.5707963f;
+                                Diligent::float2 b{screen_dp.x, screen_dp.y - 16.0f};
+                                lines_poly_2d(lb, b, 8.5f, 3, kTriUpRot, 1.6f, 1.2f,
+                                              col, lines_color_hex(hex, live_det ? 0.22f : 0.0f));
+                            }
+                            continue;
+                        }
+
+                        if (!live_id) continue;
+
+                        uint32_t hex_main = !owned ? 0xEF476F
+                            : high ? (sel ? 0xFFD166 : 0x4CC9F0)
+                                   : (sel ? 0x80FF72 : 0x2EC4B6);
+                        Diligent::float4 col_main   = lines_color_hex(hex_main, sel ? 0.95f : 0.78f);
+                        Diligent::float4 col_tether = lines_color_hex(hex_main, 0.45f);
+
                         lines_ring_3d(lb, gnd_rel, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f},
                                       sel ? 8.5f : 6.5f, sel ? 2.0f : 1.3f, col_main, col_main);
                         if (sel) {
                             lines_ring_3d(lb, gnd_rel, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f},
                                           11.5f, 1.2f, col_tether, col_tether);
+                        }
+                        if (owned && u.active_radar_on) {
+                            Diligent::float4 col_rad = lines_color_hex(0xFF9F1C, 0.65f + 0.25f * pulse);
+                            lines_ring_3d(lb, pos_rel, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f},
+                                          13.0f + 3.0f * pulse, 1.5f, col_rad, col_rad,
+                                          0.0f, kLinesTau, true, true, 0.2f, 8.0f, 0.5f,
+                                          static_cast<float>(now_ms) * 0.002f);
+                        }
+
+                        if (sel) {
+                            const uint8_t nslots = std::min<uint8_t>(u.sensors.slot_count, static_cast<uint8_t>(kSensorMaxSlots));
+                            if (per_unit_cones) {
+                                for (uint8_t s = 0; s < nslots; ++s) {
+                                    const SensorSlot& slot = u.sensors.slots[s];
+                                    if (slot.enabled == 0) continue;
+                                    if (slot.kind == SensorKind::Optical) {
+                                        draw_sensor_cone(lb, camera, match.ctx.terrain, &match.ctx.los_index, u, slot,
+                                                         lines_color_hex(0x4CC9F0, 0.40f),
+                                                         lines_color_hex(0x4CC9F0, 0.68f));
+                                    } else if (slot.kind == SensorKind::ActiveRadar && u.active_radar_on) {
+                                        draw_sensor_cone(lb, camera, match.ctx.terrain, &match.ctx.los_index, u, slot,
+                                                         lines_color_hex(0xFF9F1C, 0.42f),
+                                                         lines_color_hex(0xFF9F1C, 0.72f));
+                                    }
+                                }
+                            } else {
+                                ens_sum_x += u.x;
+                                ens_sum_z += u.z;
+                                ens_count += 1;
+                                for (uint8_t s = 0; s < nslots; ++s) {
+                                    const SensorSlot& slot = u.sensors.slots[s];
+                                    if (slot.enabled == 0) continue;
+                                    if (slot.kind == SensorKind::Optical) {
+                                        ens_opt_r = std::max(ens_opt_r, slot.max_range_m);
+                                    } else if (slot.kind == SensorKind::ActiveRadar && u.active_radar_on) {
+                                        ens_rad_r = std::max(ens_rad_r, slot.max_range_m);
+                                    }
+                                }
+                            }
                         }
 
                         lines_line_3d(lb, gnd_rel, pos_rel, 1.3f, col_tether, col_main,
@@ -867,6 +1057,39 @@ int main() {
                                 lines_poly_2d(lb, banner_dp, tri_r + 3.5f, 3, kTriUpRot,
                                               1.2f, 1.5f, col_main);
                             }
+                            if (owned && u.active_radar_on) {
+                                lines_ring_2d(lb, banner_dp, tri_r + 6.5f, 1.4f,
+                                              lines_color_hex(0xFF9F1C, 0.85f), lines_color_hex(0xFF9F1C, 0.85f),
+                                              0.0f, kLinesTau, true, 6.0f, 0.5f);
+                            }
+                        }
+                    }
+
+                    if (!per_unit_cones && ens_count > 0) {
+                        const double cx = ens_sum_x / static_cast<double>(ens_count);
+                        const double cz = ens_sum_z / static_cast<double>(ens_count);
+                        double spread_r = 0.0;
+                        for (const auto& u : air_units) {
+                            if (u.owner_slot == active_team && is_selected(selected, u.entity)) {
+                                spread_r = std::max(spread_r, std::hypot(u.x - cx, u.z - cz));
+                            }
+                        }
+                        Diligent::float3 cen_rel{
+                            static_cast<float>(cx - camera.eye_x),
+                            static_cast<float>(sample_h(cx, cz) + 2.0 - camera.eye_y),
+                            static_cast<float>(cz - camera.eye_z)
+                        };
+                        if (ens_opt_r > 0.0f) {
+                            Diligent::float4 c_opt = lines_color_hex(0x4CC9F0, 0.55f);
+                            lines_ring_3d(lb, cen_rel, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f},
+                                          static_cast<float>(spread_r) + ens_opt_r, 1.6f, c_opt, c_opt,
+                                          0.0f, kLinesTau, true, true, 0.18f, 48.0f, 0.55f);
+                        }
+                        if (ens_rad_r > 0.0f) {
+                            Diligent::float4 c_rad = lines_color_hex(0xFF9F1C, 0.60f);
+                            lines_ring_3d(lb, cen_rel, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f},
+                                          static_cast<float>(spread_r) + ens_rad_r, 1.8f, c_rad, c_rad,
+                                          0.0f, kLinesTau, true, true, 0.18f, 64.0f, 0.50f);
                         }
                     }
 

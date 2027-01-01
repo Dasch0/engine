@@ -446,7 +446,7 @@ std::vector<std::string> assets_list_maps(const AssetStore* store) {
 }
 
 bool assets_load_heightmap(const AssetStore* store, GpuContext* gpu, const std::string& name_or_path, HeightMapAsset* out) {
-    if (!store || !gpu || !out) return false;
+    if (!store || !out) return false;
     std::string full = resolve_path(store->content_root, "maps/cooked", name_or_path, ".hmap");
     FILE* f = std::fopen(full.c_str(), "rb");
     if (!f) {
@@ -469,18 +469,20 @@ bool assets_load_heightmap(const AssetStore* store, GpuContext* gpu, const std::
         return false;
     }
 
-    Diligent::TextureDesc d;
-    d.Name      = "HeightmapBase";
-    d.Type      = Diligent::RESOURCE_DIM_TEX_2D;
-    d.Width     = hm.header.width;
-    d.Height    = hm.header.height;
-    d.Format    = Diligent::TEX_FORMAT_R16_UNORM;
-    d.MipLevels = 1;
-    d.Usage     = Diligent::USAGE_IMMUTABLE;
-    d.BindFlags = Diligent::BIND_SHADER_RESOURCE;
-    Diligent::TextureSubResData sr{hm.samples.data(), static_cast<Diligent::Uint64>(hm.header.width) * sizeof(uint16_t)};
-    Diligent::TextureData td{&sr, 1};
-    gpu->device->CreateTexture(d, &td, &hm.gpu_tex);
+    if (gpu && gpu->device) {
+        Diligent::TextureDesc d;
+        d.Name      = "HeightmapBase";
+        d.Type      = Diligent::RESOURCE_DIM_TEX_2D;
+        d.Width     = hm.header.width;
+        d.Height    = hm.header.height;
+        d.Format    = Diligent::TEX_FORMAT_R16_UNORM;
+        d.MipLevels = 1;
+        d.Usage     = Diligent::USAGE_IMMUTABLE;
+        d.BindFlags = Diligent::BIND_SHADER_RESOURCE;
+        Diligent::TextureSubResData sr{hm.samples.data(), static_cast<Diligent::Uint64>(hm.header.width) * sizeof(uint16_t)};
+        Diligent::TextureData td{&sr, 1};
+        gpu->device->CreateTexture(d, &td, &hm.gpu_tex);
+    }
 
     std::filesystem::path bc4_path(full);
     bc4_path.replace_extension(".hbc4");
@@ -495,11 +497,11 @@ bool assets_load_heightmap(const AssetStore* store, GpuContext* gpu, const std::
     }
 
     *out = std::move(hm);
-    return out->gpu_tex != nullptr;
+    return (!gpu || out->gpu_tex != nullptr);
 }
 
 bool assets_load_heightmap_bc4(const AssetStore* store, GpuContext* gpu, const std::string& name_or_path, HeightBc4Layer* out) {
-    if (!store || !gpu || !out) return false;
+    if (!store || !out) return false;
     std::string full = resolve_path(store->content_root, "maps/cooked", name_or_path, ".hbc4");
     FILE* f = std::fopen(full.c_str(), "rb");
     if (!f) {
@@ -558,35 +560,37 @@ bool assets_load_heightmap_bc4(const AssetStore* store, GpuContext* gpu, const s
         }
     }
 
-    Diligent::TextureDesc td{};
-    td.Name      = "HeightBc4Tiles";
-    td.Type      = Diligent::RESOURCE_DIM_TEX_2D_ARRAY;
-    td.Width     = layer.header.tile_size;
-    td.Height    = layer.header.tile_size;
-    td.ArraySize = layer.header.num_tiles;
-    td.MipLevels = layer.header.mip_levels;
-    td.Format    = Diligent::TEX_FORMAT_BC4_UNORM;
-    td.Usage     = Diligent::USAGE_IMMUTABLE;
-    td.BindFlags = Diligent::BIND_SHADER_RESOURCE;
-    Diligent::TextureData tdata{subres.data(), static_cast<Diligent::Uint32>(subres.size())};
-    gpu->device->CreateTexture(td, &tdata, &layer.tiles_tex);
+    if (gpu && gpu->device) {
+        Diligent::TextureDesc td{};
+        td.Name      = "HeightBc4Tiles";
+        td.Type      = Diligent::RESOURCE_DIM_TEX_2D_ARRAY;
+        td.Width     = layer.header.tile_size;
+        td.Height    = layer.header.tile_size;
+        td.ArraySize = layer.header.num_tiles;
+        td.MipLevels = layer.header.mip_levels;
+        td.Format    = Diligent::TEX_FORMAT_BC4_UNORM;
+        td.Usage     = Diligent::USAGE_IMMUTABLE;
+        td.BindFlags = Diligent::BIND_SHADER_RESOURCE;
+        Diligent::TextureData tdata{subres.data(), static_cast<Diligent::Uint32>(subres.size())};
+        gpu->device->CreateTexture(td, &tdata, &layer.tiles_tex);
 
-    Diligent::BufferDesc bd{};
-    bd.Name              = "HeightBc4Meta";
-    bd.Size              = static_cast<Diligent::Uint64>(layer.meta.size()) * sizeof(HeightBc4TileMeta);
-    bd.Usage             = Diligent::USAGE_IMMUTABLE;
-    bd.BindFlags         = Diligent::BIND_SHADER_RESOURCE;
-    bd.Mode              = Diligent::BUFFER_MODE_STRUCTURED;
-    bd.ElementByteStride = sizeof(HeightBc4TileMeta);
-    Diligent::BufferData bdata{layer.meta.data(), bd.Size};
-    gpu->device->CreateBuffer(bd, &bdata, &layer.meta_buf);
+        Diligent::BufferDesc bd{};
+        bd.Name              = "HeightBc4Meta";
+        bd.Size              = static_cast<Diligent::Uint64>(layer.meta.size()) * sizeof(HeightBc4TileMeta);
+        bd.Usage             = Diligent::USAGE_IMMUTABLE;
+        bd.BindFlags         = Diligent::BIND_SHADER_RESOURCE;
+        bd.Mode              = Diligent::BUFFER_MODE_STRUCTURED;
+        bd.ElementByteStride = sizeof(HeightBc4TileMeta);
+        Diligent::BufferData bdata{layer.meta.data(), bd.Size};
+        gpu->device->CreateBuffer(bd, &bdata, &layer.meta_buf);
+    }
 
     *out = std::move(layer);
-    return out->tiles_tex && out->meta_buf;
+    return (!gpu || (out->tiles_tex && out->meta_buf));
 }
 
 bool assets_load_heightmap_insets(const AssetStore* store, GpuContext* gpu, const std::string& name_or_path, HeightInsetLayer* out) {
-    if (!store || !gpu || !out) return false;
+    if (!store || !out) return false;
     std::string full = resolve_path(store->content_root, "maps/cooked", name_or_path, ".hinset");
     FILE* f = std::fopen(full.c_str(), "rb");
     if (!f) {
@@ -615,6 +619,11 @@ bool assets_load_heightmap_insets(const AssetStore* store, GpuContext* gpu, cons
     if (!ok) {
         std::fprintf(stderr, "assets_load_heightmap_insets: invalid hinset %s\n", full.c_str());
         return false;
+    }
+
+    if (!gpu || !gpu->device) {
+        *out = std::move(ins);
+        return true;
     }
 
     {

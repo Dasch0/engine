@@ -1,6 +1,7 @@
 #pragma once
 
 #include "sim/movement.h"
+#include "sim/sensors.h"
 
 #include <cstdint>
 #include <span>
@@ -10,11 +11,13 @@
 namespace game {
 
 struct UnitDef {
-    uint16_t          id              = 0;
-    const char*       key             = "";
-    const char*       label           = "";
-    float             sphere_radius_m = 4.5f;
-    rts::AirMoverSpec air             = rts::air_mover_default_helicopter();
+    uint16_t           id              = 0;
+    const char*        key             = "";
+    const char*        label           = "";
+    float              sphere_radius_m = 4.5f;
+    rts::AirMoverSpec  air             = rts::air_mover_default_helicopter();
+    rts::SignatureComp signature       = {};
+    rts::SensorComp    sensors         = {};
 };
 
 struct Deck {

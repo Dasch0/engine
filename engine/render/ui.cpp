@@ -337,7 +337,10 @@ struct UiImpl {
 
     Rml::String                   match_status;
     Rml::Vector<UiDeckUnitRow>    match_units;
-    int                           match_armed_id  = -1;
+    int                           match_armed_id   = -1;
+    bool                          match_sandbox    = false;
+    int                           match_team       = 0;
+    bool                          match_reveal_all = false;
 };
 
 bool ui_init(UiSystem* ui, GpuContext* gpu, GraphicsSettings* settings, InputMap* input, const std::string& ui_dir) {
@@ -449,6 +452,9 @@ bool ui_init(UiSystem* ui, GpuContext* gpu, GraphicsSettings* settings, InputMap
     c.Bind("match_status",     &im->match_status);
     c.Bind("match_units",      &im->match_units);
     c.Bind("match_armed_id",   &im->match_armed_id);
+    c.Bind("match_sandbox",    &im->match_sandbox);
+    c.Bind("match_team",       &im->match_team);
+    c.Bind("match_reveal_all", &im->match_reveal_all);
 
     c.BindEventCallback("resume_game", [ui](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
         if (ui->input && ui->input->capturing) input_cancel_capture(ui->input);
@@ -631,6 +637,12 @@ bool ui_init(UiSystem* ui, GpuContext* gpu, GraphicsSettings* settings, InputMap
     c.BindEventCallback("match_arm_unit", [push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& a) {
         if (!a.empty()) push_m(UiMatchCmd::ArmDeployUnit, a[0].Get<int>());
     });
+    c.BindEventCallback("match_toggle_team", [push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        push_m(UiMatchCmd::ToggleTestTeam);
+    });
+    c.BindEventCallback("match_toggle_fog", [push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        push_m(UiMatchCmd::ToggleFogDebug);
+    });
     c.BindEventCallback("leave_match", [push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
         push_m(UiMatchCmd::LeaveMatch);
     });
@@ -807,17 +819,23 @@ void ui_sync_match(
     bool in_match,
     const std::string& status,
     const std::vector<UiDeckUnitInfo>& deploy_units,
-    int armed_unit_id)
+    int armed_unit_id,
+    bool sandbox_tools,
+    int active_team,
+    bool reveal_all)
 {
     if (!ui->impl) return;
-    UiImpl* im     = ui->impl;
-    ui->in_match   = in_match;
-    im->match_status = status;
+    UiImpl* im           = ui->impl;
+    ui->in_match         = in_match;
+    im->match_status     = status;
     im->match_units.resize(deploy_units.size());
     for (size_t i = 0; i < deploy_units.size(); ++i) {
         im->match_units[i] = {deploy_units[i].id, deploy_units[i].label, deploy_units[i].id == armed_unit_id};
     }
-    im->match_armed_id = armed_unit_id;
+    im->match_armed_id   = armed_unit_id;
+    im->match_sandbox    = sandbox_tools;
+    im->match_team       = active_team;
+    im->match_reveal_all = reveal_all;
     if (im->model) im->model.DirtyAllVariables();
 }
 

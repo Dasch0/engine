@@ -9,4 +9,6 @@ terrain_mode      ; Terrain Mode      ; View   ; H              |
 sun_ccw           ; Sun Left          ; View   ; Q              |
 sun_cw            ; Sun Right         ; View   ; E              |
 toggle_altitude   ; Toggle Altitude   ; Unit   ; F              | Space
+toggle_radar      ; Toggle Radar      ; Unit   ; G              |
+toggle_fog_debug  ; Reveal All Debug  ; View   ; V              |
 select_all        ; Select All Units  ; Unit   ; Tab            |

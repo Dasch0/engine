@@ -44,6 +44,8 @@ enum class UiMatchCmd : uint8_t {
     SelectLobbyDeck,
     ToggleReady,
     ArmDeployUnit,
+    ToggleTestTeam,
+    ToggleFogDebug,
     LeaveMatch,
 };
 
@@ -116,7 +118,10 @@ void ui_sync_match(
     bool in_match,
     const std::string& status,
     const std::vector<UiDeckUnitInfo>& deploy_units,
-    int armed_unit_id);
+    int armed_unit_id,
+    bool sandbox_tools = false,
+    int active_team = 0,
+    bool reveal_all = false);
 
 void ui_set_menu_open(UiSystem* ui, bool open);
 bool ui_is_menu_open(const UiSystem* ui);

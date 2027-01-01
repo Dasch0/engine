@@ -118,6 +118,7 @@ add_library(rts_engine STATIC
     engine/core/input.cpp
     engine/core/sim.cpp
     engine/sim/movement.cpp
+    engine/sim/sensors.cpp
     engine/assets/asset_loader.cpp
     engine/editor/model_viewer.cpp
     engine/render/shadows.cpp
@@ -205,8 +206,19 @@ add_executable(cook_msdf
 )
 target_include_directories(cook_msdf PRIVATE ${stb_SOURCE_DIR})
 
+add_executable(bench_sensors
+    tools/bench_sensors.cpp
+    game/deck.cpp
+    game/game_sim.cpp
+)
+target_include_directories(bench_sensors PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/game)
+target_link_libraries(bench_sensors PRIVATE rts_engine)
+if(APPLE)
+    set_target_properties(bench_sensors PROPERTIES BUILD_RPATH "/opt/homebrew/lib;/usr/local/lib")
+endif()
+
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    foreach(t rts_engine rts_game cook_mesh bc4_enc cook_msdf)
+    foreach(t rts_engine rts_game cook_mesh bc4_enc cook_msdf bench_sensors)
         target_compile_options(${t} PRIVATE -Wall -Wextra)
     endforeach()
 endif()
