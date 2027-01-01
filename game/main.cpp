@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -363,7 +364,6 @@ int main() {
     const std::string        replays_dir = content_dir + "/replays";
     std::vector<std::string> replay_files;
     std::string              scenario_status;
-    std::string              active_scenario_key;
     uint32_t                 active_scenario_duration = 0;
     int                      spectator_pov            = 0; // 0=All, 1=Team 1, 2=Team 2
     std::string              save_status_text;
@@ -451,7 +451,6 @@ int main() {
         active_team              = 0;
         reveal_all_debug         = false;
         spectator_pov            = 0;
-        active_scenario_key.clear();
         active_scenario_duration = 0;
         save_status_text.clear();
         save_status_timer        = 0.0;
@@ -486,7 +485,6 @@ int main() {
             }
         }
 
-        active_scenario_key.clear();
         active_scenario_duration = 0;
         spectator_pov            = 0;
         active_team              = info.local_slot;
@@ -525,7 +523,6 @@ int main() {
 
         game::lobby_leave(&lobby);
         lobby_flush_timer        = 0.0;
-        active_scenario_key      = sc->key ? sc->key : "scenario";
         active_scenario_duration = sc->duration_ticks;
         spectator_pov            = 0;
         active_team              = 0;
@@ -560,7 +557,6 @@ int main() {
 
         game::lobby_leave(&lobby);
         lobby_flush_timer        = 0.0;
-        active_scenario_key.clear();
         active_scenario_duration = 0;
         spectator_pov            = 0;
         active_team              = 0;
@@ -596,7 +592,6 @@ int main() {
 
         game::lobby_leave(&lobby);
         lobby_flush_timer        = 0.0;
-        active_scenario_key.clear();
         active_scenario_duration = 0;
         spectator_pov            = 0;
         active_team              = 0;
@@ -609,10 +604,12 @@ int main() {
         std::error_code ec;
         std::filesystem::create_directories(replays_dir, ec);
 
-        std::string stem = (match.mode == game::MatchMode::Scenario && !active_scenario_key.empty())
-            ? active_scenario_key
-            : (match.launch.map_name.empty() ? std::string("match") : match.launch.map_name);
-        std::string fname = stem + "_" + std::to_string(match.sim.world.current_tick) + ".replay";
+        const std::time_t now = std::time(nullptr);
+        std::tm           tm_buf{};
+        localtime_r(&now, &tm_buf);
+        char ts[32];
+        std::strftime(ts, sizeof(ts), "%Y%m%d_%H%M%S", &tm_buf);
+        std::string fname = std::string(ts) + ".replay";
         std::string fpath = replays_dir + "/" + fname;
 
         if (game::game_match_save_replay(&match, fpath)) {

@@ -12,7 +12,7 @@
                 <button data-if="in_match &amp;&amp; match_can_save" data-event-click="match_save_replay()">Save Replay</button>
                 <button data-if="in_match" data-event-click="leave_match()">Leave Match</button>
                 <button data-if="!in_match" data-event-click="open_play()">Play</button>
-                <button data-if="!in_match" data-event-click="open_scenarios()">Scenarios &amp; Replays</button>
+                <button data-if="!in_match" data-event-click="open_scenarios()">Replays</button>
                 <button data-if="!in_match" data-event-click="open_editor()">Editor</button>
                 <button data-event-click="open_settings()">Settings</button>
                 <button data-event-click="quit_game()">Quit</button>
@@ -182,7 +182,7 @@
         </div>
 
         <div class="panel" data-if="screen == 6">
-            <h1>Scenarios &amp; Replays</h1>
+            <h1>Replays</h1>
 
             <h2>Scenarios</h2>
             <div class="row compact-row" data-for="s : sc_scenarios">

@@ -18,21 +18,12 @@ struct ScenarioLayout {
     float  radar_on_frac;
 };
 
-constexpr std::array<ScenarioDef, 4> kScenarios = {{
-    { 0, "skirmish_40",    "Skirmish 40 (POI 3km)",  "moon_imbrium", 0x51A0001ull, 1800,  40, 0.0, 0.0, 2400.0 },
-    { 1, "large_200",      "Large Battle 200 (6km)", "moon_imbrium", 0x51A0002ull, 2400, 200, 0.0, 0.0, 4200.0 },
-    { 2, "noe_brawl_200",  "NOE Crater Brawl 200",   "moon_imbrium", 0x51A0003ull, 2400, 200, 0.0, 0.0, 2600.0 },
-    { 3, "heavy_500",      "Heavy Army 500 (10km)",  "moon_imbrium", 0x51A0004ull, 2400, 500, 0.0, 0.0, 6500.0 },
+constexpr std::array<ScenarioDef, 1> kScenarios = {{
+    { 0, "500_helis", "500 helis", "moon_imbrium", 0x51A0004ull, 2400, 500, 0.0, 0.0, 6500.0 },
 }};
 
-ScenarioLayout layout_for(uint16_t id) {
-    switch (id) {
-    case 0:  return {  3000.0, 2000.0, 1200.0, 0.35f, 0.25f };
-    case 1:  return {  6000.0, 3500.0, 1600.0, 0.35f, 0.30f };
-    case 2:  return {  2200.0, 1800.0,  800.0, 1.00f, 1.00f };
-    case 3:  return { 10000.0, 6000.0, 2200.0, 0.35f, 0.25f };
-    default: return {  3000.0, 2000.0, 1200.0, 0.35f, 0.25f };
-    }
+ScenarioLayout layout_for(uint16_t) {
+    return { 10000.0, 6000.0, 2200.0, 0.35f, 0.25f };
 }
 
 double rand_range(lockstep::PrngState* rng, double lo, double hi) {
