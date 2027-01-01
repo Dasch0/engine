@@ -39,6 +39,7 @@ enum class UiMatchCmd : uint8_t {
     None = 0,
     HostLobby,
     JoinLobby,
+    SpectateLive,
     LeaveLobby,
     SelectLobbyMap,
     SelectLobbyDeck,
@@ -47,6 +48,14 @@ enum class UiMatchCmd : uint8_t {
     ToggleTestTeam,
     ToggleFogDebug,
     LeaveMatch,
+    RefreshReplays,
+    LaunchScenario,
+    WatchReplay,
+    SaveReplay,
+    TogglePause,
+    SetSpeed,
+    SeekReplay,
+    CyclePov,
 };
 
 struct UiMatchAction {
@@ -69,12 +78,25 @@ struct UiLobbyPlayerInfo {
     bool        is_leader = false;
 };
 
+struct UiScenarioInfo {
+    int         id = 0;
+    std::string label;
+};
+
+struct UiPlaybackState {
+    int  mode       = 0;   // 0=Play, 1=SpectatorLive, 2=Replay, 3=Scenario
+    bool paused     = false;
+    int  speed_x100 = 100; // 50, 100, 200, 400
+    bool can_save   = false;
+    int  pov        = 0;   // 0=All, 1=Team 1, 2=Team 2
+};
+
 struct UiSystem {
     UiImpl*                     impl             = nullptr;
     GraphicsSettings*           settings         = nullptr;
     InputMap*                   input            = nullptr;
     bool                        menu_open        = true;
-    int                         screen           = 0; // 0=Main, 1=Settings, 2=Editor, 4=Play, 5=Lobby
+    int                         screen           = 0; // 0=Main, 1=Settings, 2=Editor, 4=Play, 5=Lobby, 6=Scenarios
     bool                        editor_active    = false;
     bool                        in_match         = false;
     bool                        quit_requested   = false;
@@ -113,6 +135,12 @@ void ui_sync_lobby(
     bool local_ready,
     const std::vector<UiLobbyPlayerInfo>& players);
 
+void ui_sync_scenarios(
+    UiSystem* ui,
+    const std::vector<UiScenarioInfo>& scenarios,
+    const std::vector<std::string>& replays,
+    const std::string& status = {});
+
 void ui_sync_match(
     UiSystem* ui,
     bool in_match,
@@ -121,7 +149,10 @@ void ui_sync_match(
     int armed_unit_id,
     bool sandbox_tools = false,
     int active_team = 0,
-    bool reveal_all = false);
+    bool reveal_all = false,
+    const UiPlaybackState& playback = {});
+
+void ui_sync_match_perf(UiSystem* ui, const std::string& perf_text);
 
 void ui_set_menu_open(UiSystem* ui, bool open);
 bool ui_is_menu_open(const UiSystem* ui);

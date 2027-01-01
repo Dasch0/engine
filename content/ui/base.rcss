@@ -268,11 +268,18 @@ input.text.short {
     position: absolute;
     left: 12dp;
     bottom: 12dp;
+    max-width: 96%;
     display: flex;
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8dp;
     padding: 8dp 10dp;
     background-color: rgba(20, 20, 20, 210);
     border: 1dp #555555;
+}
+
+.bar .info {
+    padding: 0 4dp;
+    white-space: nowrap;
 }

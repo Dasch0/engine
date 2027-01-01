@@ -119,6 +119,24 @@
 - `sensors_step_frame(Frame*, const HeightMapAsset*, const TerrainLosIndex*, const SensorStepConfig&, SensorScratch* scratch = nullptr, SensorProfileStats* stats = nullptr) -> void`: builds flat 2D counting-sort grid, traverses cone-culled unspotted cells + active-emitter RWR pass, checks cached pyramid LOS, and updates `TeamIntelState`
 - `team_intel_find(const TeamIntelState*, uint8_t team, Entity target) -> const TrackEntry*`: returns active or decaying track entry for `target`, or `nullptr`
 
+## sim/replay.h
+
+- `kReplayMagic` (`"RPLY"`), `kReplayVersion` (`1`)
+- `ReplayHeader`: `{ map_name[64], initial_seed, tick_rate_hz, total_ticks, schema_hash, player_count }` (96 bytes, trivially copyable)
+- `ReplayTickBatch`: `{ tick, cmds }`
+- `ReplayData`: `{ header, batches }`
+- `ReplayRecorder`: `{ data, last_tick, has_recorded, active }`
+- `ReplayPlayer`: `{ data, cursor, paused, speed, finished }`
+- `replay_header_set_map(ReplayHeader*, std::string_view map_name) -> void`
+- `replay_recorder_begin(ReplayRecorder*, const ReplayHeader&) -> void`: initializes recorder state
+- `replay_recorder_record_tick(ReplayRecorder*, lockstep::Tick, std::span<const lockstep::CmdPacket>) -> void`: appends non-empty tick command batch and advances `total_ticks`
+- `replay_save(const ReplayData&, const std::string& path) -> bool`: writes binary `.replay` file
+- `replay_load(const std::string& path, ReplayData* out) -> bool`: reads and validates binary `.replay` file
+- `replay_list_files(const std::string& replays_dir) -> std::vector<std::string>`: returns sorted `.replay` paths in `replays_dir`
+- `replay_player_init(ReplayPlayer*, const ReplayData&) -> void`
+- `replay_player_reset(ReplayPlayer*) -> void`
+- `replay_player_cmds_for_tick(ReplayPlayer*, lockstep::Tick) -> std::span<const lockstep::CmdPacket>`: returns recorded commands for `tick` in monotonic order
+
 ## assets/asset_loader.h
 
 - `assets_init(AssetStore*, const std::string& content_root) -> void`
@@ -179,13 +197,15 @@
 - `ui_sync(UiSystem*) -> void`: pushes `GraphicsSettings` and `InputMap` state into RmlUi data model
 - `ui_set_menu_open(UiSystem*, bool open) -> void`
 - `ui_is_menu_open(const UiSystem*) -> bool`
-- `ui_set_screen(UiSystem*, int screen) -> void`: `0=Main, 1=Settings, 2=Editor, 4=Play, 5=Lobby`
+- `ui_set_screen(UiSystem*, int screen) -> void`: `0=Main, 1=Settings, 2=Editor, 4=Play, 5=Lobby, 6=Scenarios`
 - `ui_consume_quit(UiSystem*) -> bool`
 - `ui_consume_settings_changed(UiSystem*) -> bool`
 - `ui_consume_display_changed(UiSystem*) -> bool`
 - `ui_consume_bindings_changed(UiSystem*) -> bool`
 - `ui_sync_model_viewer(UiSystem*, meshes, sel_mesh, trims, sel_trim, info_text, socket_names, socket_fx, sel_socket, show_sockets, show_grid, show_bounds) -> void`: updates Model Viewer dock state
 - `ui_sync_lobby(UiSystem*, is_leader, status, host_ip, host_port, maps, sel_map, map_label, deck_names, sel_deck, local_ready, players) -> void`: updates Lobby state
-- `ui_sync_match(UiSystem*, in_match, status, deploy_units, armed_unit_id, sandbox_tools = false, active_team = 0, reveal_all = false) -> void`: updates in-match deploy bar and solo test controls
+- `ui_sync_scenarios(UiSystem*, scenarios, replays, status = {}) -> void`: updates Scenarios & Replays screen state
+- `ui_sync_match(UiSystem*, in_match, status, deploy_units, armed_unit_id, sandbox_tools = false, active_team = 0, reveal_all = false, playback = {}) -> void`: updates in-match deploy or playback HUD bar and pause menu state
+- `ui_sync_match_perf(UiSystem*, perf_text) -> void`: updates in-match perf readout variable without dirtying other UI bindings
 - `ui_consume_editor_actions(UiSystem*, std::vector<UiEditorAction>* out) -> void`: drains queued editor UI commands
-- `ui_consume_match_actions(UiSystem*, std::vector<UiMatchAction>* out) -> void`: drains queued deck/lobby/match UI commands
+- `ui_consume_match_actions(UiSystem*, std::vector<UiMatchAction>* out) -> void`: drains queued deck/lobby/match/playback UI commands

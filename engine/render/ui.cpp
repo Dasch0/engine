@@ -287,6 +287,24 @@ int find_resolution_preset(uint32_t w, uint32_t h) {
     return 0;
 }
 
+void parse_host_port(const std::string& raw_ip, const std::string& raw_port, std::string* out_ip, int* out_port) {
+    std::string ip   = raw_ip;
+    int         port = std::atoi(raw_port.c_str());
+    if (size_t colon = ip.find(':'); colon != std::string::npos) {
+        int parsed = std::atoi(ip.c_str() + colon + 1);
+        if (parsed > 0) port = parsed;
+        ip = ip.substr(0, colon);
+    }
+    *out_ip   = std::move(ip);
+    *out_port = (port > 0) ? port : 27020;
+}
+
+const char* pov_label(int pov) {
+    if (pov == 1) return "POV: Team 1";
+    if (pov == 2) return "POV: Team 2";
+    return "POV: All";
+}
+
 } // namespace
 
 struct UiImpl {
@@ -337,10 +355,22 @@ struct UiImpl {
 
     Rml::String                   match_status;
     Rml::Vector<UiDeckUnitRow>    match_units;
-    int                           match_armed_id   = -1;
-    bool                          match_sandbox    = false;
-    int                           match_team       = 0;
-    bool                          match_reveal_all = false;
+    int                           match_armed_id    = -1;
+    bool                          match_sandbox     = false;
+    int                           match_team        = 0;
+    bool                          match_reveal_all  = false;
+    int                           match_mode        = 0;
+    bool                          match_paused      = false;
+    int                           match_speed_x100  = 100;
+    bool                          match_can_save    = false;
+    int                           match_pov         = 0;
+    Rml::String                   match_pov_label   = "POV: All";
+    Rml::String                   match_perf_text;
+
+    Rml::Vector<UiItemRow>        sc_scenarios;
+    Rml::Vector<UiItemRow>        sc_replays;
+    bool                          sc_has_replays    = false;
+    Rml::String                   sc_status;
 };
 
 bool ui_init(UiSystem* ui, GpuContext* gpu, GraphicsSettings* settings, InputMap* input, const std::string& ui_dir) {
@@ -455,6 +485,18 @@ bool ui_init(UiSystem* ui, GpuContext* gpu, GraphicsSettings* settings, InputMap
     c.Bind("match_sandbox",    &im->match_sandbox);
     c.Bind("match_team",       &im->match_team);
     c.Bind("match_reveal_all", &im->match_reveal_all);
+    c.Bind("match_mode",       &im->match_mode);
+    c.Bind("match_paused",     &im->match_paused);
+    c.Bind("match_speed_x100", &im->match_speed_x100);
+    c.Bind("match_can_save",   &im->match_can_save);
+    c.Bind("match_pov",        &im->match_pov);
+    c.Bind("match_pov_label",  &im->match_pov_label);
+    c.Bind("match_perf_text",  &im->match_perf_text);
+
+    c.Bind("sc_scenarios",     &im->sc_scenarios);
+    c.Bind("sc_replays",       &im->sc_replays);
+    c.Bind("sc_has_replays",   &im->sc_has_replays);
+    c.Bind("sc_status",        &im->sc_status);
 
     c.BindEventCallback("resume_game", [ui](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
         if (ui->input && ui->input->capturing) input_cancel_capture(ui->input);
@@ -471,6 +513,11 @@ bool ui_init(UiSystem* ui, GpuContext* gpu, GraphicsSettings* settings, InputMap
     });
     c.BindEventCallback("open_play", [ui](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
         ui->screen = 4;
+        ui_sync(ui);
+    });
+    c.BindEventCallback("open_scenarios", [ui](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        ui->screen = 6;
+        ui->match_actions.push_back({UiMatchCmd::RefreshReplays, -1, {}, {}});
         ui_sync(ui);
     });
     c.BindEventCallback("open_main", [ui](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
@@ -605,14 +652,17 @@ bool ui_init(UiSystem* ui, GpuContext* gpu, GraphicsSettings* settings, InputMap
     });
     c.BindEventCallback("play_join", [ui, push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
         if (!ui->impl) return;
-        std::string ip   = ui->impl->play_host_ip;
-        int         port = std::atoi(ui->impl->play_port.c_str());
-        if (size_t colon = ip.find(':'); colon != std::string::npos) {
-            int parsed = std::atoi(ip.c_str() + colon + 1);
-            if (parsed > 0) port = parsed;
-            ip = ip.substr(0, colon);
-        }
-        push_m(UiMatchCmd::JoinLobby, port > 0 ? port : 27020, ui->impl->play_name, ip);
+        std::string ip;
+        int         port = 27020;
+        parse_host_port(ui->impl->play_host_ip, ui->impl->play_port, &ip, &port);
+        push_m(UiMatchCmd::JoinLobby, port, ui->impl->play_name, ip);
+    });
+    c.BindEventCallback("play_spectate", [ui, push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        if (!ui->impl) return;
+        std::string ip;
+        int         port = 27020;
+        parse_host_port(ui->impl->play_host_ip, ui->impl->play_port, &ip, &port);
+        push_m(UiMatchCmd::SpectateLive, port, {}, ip);
     });
     c.BindEventCallback("lobby_copy_addr", [ui](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
         if (ui->impl && !ui->impl->lobby_host_ip.empty()) {
@@ -645,6 +695,30 @@ bool ui_init(UiSystem* ui, GpuContext* gpu, GraphicsSettings* settings, InputMap
     });
     c.BindEventCallback("leave_match", [push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
         push_m(UiMatchCmd::LeaveMatch);
+    });
+    c.BindEventCallback("sc_refresh_replays", [push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        push_m(UiMatchCmd::RefreshReplays);
+    });
+    c.BindEventCallback("sc_launch", [push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& a) {
+        if (!a.empty()) push_m(UiMatchCmd::LaunchScenario, a[0].Get<int>());
+    });
+    c.BindEventCallback("sc_watch_replay", [push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& a) {
+        if (!a.empty()) push_m(UiMatchCmd::WatchReplay, a[0].Get<int>());
+    });
+    c.BindEventCallback("match_save_replay", [push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        push_m(UiMatchCmd::SaveReplay);
+    });
+    c.BindEventCallback("match_toggle_pause", [push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        push_m(UiMatchCmd::TogglePause);
+    });
+    c.BindEventCallback("match_set_speed", [push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& a) {
+        if (!a.empty()) push_m(UiMatchCmd::SetSpeed, a[0].Get<int>());
+    });
+    c.BindEventCallback("match_seek_replay", [push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& a) {
+        if (!a.empty()) push_m(UiMatchCmd::SeekReplay, a[0].Get<int>());
+    });
+    c.BindEventCallback("match_cycle_pov", [push_m](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        push_m(UiMatchCmd::CyclePov);
     });
 
     im->model = c.GetModelHandle();
@@ -814,6 +888,29 @@ void ui_sync_lobby(
     if (im->model) im->model.DirtyAllVariables();
 }
 
+void ui_sync_scenarios(
+    UiSystem* ui,
+    const std::vector<UiScenarioInfo>& scenarios,
+    const std::vector<std::string>& replays,
+    const std::string& status)
+{
+    if (!ui->impl) return;
+    UiImpl* im = ui->impl;
+
+    im->sc_scenarios.resize(scenarios.size());
+    for (size_t i = 0; i < scenarios.size(); ++i) {
+        im->sc_scenarios[i] = {scenarios[i].id, scenarios[i].label, false};
+    }
+
+    im->sc_replays.resize(replays.size());
+    for (size_t i = 0; i < replays.size(); ++i) {
+        im->sc_replays[i] = {static_cast<int>(i), replays[i], false};
+    }
+    im->sc_has_replays = !replays.empty();
+    im->sc_status      = status;
+    if (im->model) im->model.DirtyAllVariables();
+}
+
 void ui_sync_match(
     UiSystem* ui,
     bool in_match,
@@ -822,7 +919,8 @@ void ui_sync_match(
     int armed_unit_id,
     bool sandbox_tools,
     int active_team,
-    bool reveal_all)
+    bool reveal_all,
+    const UiPlaybackState& playback)
 {
     if (!ui->impl) return;
     UiImpl* im           = ui->impl;
@@ -836,7 +934,21 @@ void ui_sync_match(
     im->match_sandbox    = sandbox_tools;
     im->match_team       = active_team;
     im->match_reveal_all = reveal_all;
+    im->match_mode       = playback.mode;
+    im->match_paused     = playback.paused;
+    im->match_speed_x100 = playback.speed_x100;
+    im->match_can_save   = playback.can_save;
+    im->match_pov        = playback.pov;
+    im->match_pov_label  = pov_label(playback.pov);
+    if (!in_match) im->match_perf_text.clear();
     if (im->model) im->model.DirtyAllVariables();
+}
+
+void ui_sync_match_perf(UiSystem* ui, const std::string& perf_text) {
+    if (!ui->impl) return;
+    UiImpl* im = ui->impl;
+    im->match_perf_text = perf_text;
+    if (im->model) im->model.DirtyVariable("match_perf_text");
 }
 
 void ui_update_and_render(UiSystem* ui, uint32_t fb_w, uint32_t fb_h) {

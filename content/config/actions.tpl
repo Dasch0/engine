@@ -12,3 +12,5 @@ toggle_altitude   ; Toggle Altitude   ; Unit   ; F              | Space
 toggle_radar      ; Toggle Radar      ; Unit   ; G              |
 toggle_fog_debug  ; Reveal All Debug  ; View   ; V              |
 select_all        ; Select All Units  ; Unit   ; Tab            |
+toggle_pause      ; Pause Playback    ; Playback ; P            |
+cycle_pov         ; Cycle Spectator POV ; Playback ; C          |

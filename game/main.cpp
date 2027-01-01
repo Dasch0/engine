@@ -74,33 +74,95 @@ void sync_lobby_ui(
         players);
 }
 
+void sync_scenarios_ui(
+    rts::UiSystem* ui,
+    const std::vector<std::string>& replay_paths,
+    const std::string& status)
+{
+    std::vector<rts::UiScenarioInfo> scenarios;
+    for (const auto& sc : game::scenario_catalog()) {
+        scenarios.push_back({static_cast<int>(sc.id), sc.label});
+    }
+    std::vector<std::string> replay_names;
+    replay_names.reserve(replay_paths.size());
+    for (const auto& p : replay_paths) {
+        replay_names.push_back(std::filesystem::path(p).filename().string());
+    }
+    rts::ui_sync_scenarios(ui, scenarios, replay_names, status);
+}
+
 void sync_match_ui(
     rts::UiSystem* ui,
     const game::MatchSession& match,
     const game::Deck& active_deck,
     int armed_unit_id,
     uint8_t active_team,
-    bool reveal_all)
+    bool reveal_all,
+    int spectator_pov,
+    const std::string& save_status)
 {
-    std::string status;
-    const bool sandbox = match.active && match.launch.players.size() <= 1;
-    if (match.active) {
-        if (match.launch.players.size() > 1 && !match.sim.world.match_started) {
+    std::string status = save_status;
+    const bool is_play = (match.mode == game::MatchMode::Play);
+    const bool sandbox = match.active && is_play && match.launch.players.size() <= 1;
+    if (match.active && status.empty()) {
+        if (is_play && match.launch.players.size() > 1 && !match.sim.world.match_started) {
             status = "Waiting for peers...";
-        } else if (armed_unit_id >= 0) {
+        } else if (match.mode == game::MatchMode::SpectatorLive && !match.sim.world.match_started) {
+            status = "Connecting...";
+        } else if (is_play && armed_unit_id >= 0) {
             const game::UnitDef* def = game::unit_find(static_cast<uint16_t>(armed_unit_id));
             status = def ? (std::string("Deploy: ") + def->label) : "Deploy";
         }
     }
 
     std::vector<rts::UiDeckUnitInfo> units;
-    for (uint16_t uid : active_deck.unit_ids) {
-        if (const game::UnitDef* def = game::unit_find(uid)) {
-            units.push_back({static_cast<int>(def->id), def->label, false});
+    if (is_play) {
+        for (uint16_t uid : active_deck.unit_ids) {
+            if (const game::UnitDef* def = game::unit_find(uid)) {
+                units.push_back({static_cast<int>(def->id), def->label, false});
+            }
         }
     }
+
+    rts::UiPlaybackState pb{};
+    pb.mode       = static_cast<int>(match.mode);
+    pb.paused     = match.paused;
+    pb.speed_x100 = static_cast<int>(std::lround(match.playback_speed * 100.0f));
+    pb.can_save   = match.active && (match.mode == game::MatchMode::Play || match.mode == game::MatchMode::Scenario);
+    pb.pov        = spectator_pov;
+
     rts::ui_sync_match(ui, match.active, status, units, armed_unit_id,
-                       sandbox, static_cast<int>(active_team), reveal_all);
+                       sandbox, static_cast<int>(active_team), reveal_all, pb);
+}
+
+std::string format_perf_text(const game::MatchSession& match, double fps, uint32_t scenario_duration) {
+    const char* mode_str = "Live";
+    if (match.mode == game::MatchMode::Replay)   mode_str = "Replay";
+    if (match.mode == game::MatchMode::Scenario) mode_str = "Scenario";
+
+    const uint32_t cur_tick = match.sim.world.current_tick;
+    char buf[192];
+    if (match.mode == game::MatchMode::Replay) {
+        const uint32_t total = match.replay_player.data.header.total_ticks;
+        std::snprintf(buf, sizeof(buf),
+                      "%s | %.0f FPS | Tick %.1fms (Sen %.1fms) | %uu | T %u/%u | t=%u/%u%s",
+                      mode_str, fps, match.perf.avg_tick_ms, match.perf.last_sensor_ms,
+                      match.perf.unit_count, match.perf.tracks_t0, match.perf.tracks_t1,
+                      cur_tick, total, match.replay_player.finished ? " [END]" : "");
+    } else if (match.mode == game::MatchMode::Scenario && scenario_duration > 0) {
+        std::snprintf(buf, sizeof(buf),
+                      "%s | %.0f FPS | Tick %.1fms (Sen %.1fms) | %uu | T %u/%u | t=%u/%u",
+                      mode_str, fps, match.perf.avg_tick_ms, match.perf.last_sensor_ms,
+                      match.perf.unit_count, match.perf.tracks_t0, match.perf.tracks_t1,
+                      cur_tick, scenario_duration);
+    } else {
+        std::snprintf(buf, sizeof(buf),
+                      "%s | %.0f FPS | Tick %.1fms (Sen %.1fms) | %uu | T %u/%u | t=%u",
+                      mode_str, fps, match.perf.avg_tick_ms, match.perf.last_sensor_ms,
+                      match.perf.unit_count, match.perf.tracks_t0, match.perf.tracks_t1,
+                      cur_tick);
+    }
+    return buf;
 }
 
 void draw_sensor_cone(
@@ -227,8 +289,10 @@ int main() {
     const ActionId act_sun_r   = input_find_action(&input, "sun_cw");
     const ActionId act_alt     = input_find_action(&input, "toggle_altitude");
     const ActionId act_radar   = input_find_action(&input, "toggle_radar");
-    const ActionId act_fog     = input_find_action(&input, "toggle_fog_debug");
-    const ActionId act_sel_all = input_find_action(&input, "select_all");
+    const ActionId act_fog       = input_find_action(&input, "toggle_fog_debug");
+    const ActionId act_sel_all   = input_find_action(&input, "select_all");
+    const ActionId act_pause     = input_find_action(&input, "toggle_pause");
+    const ActionId act_cycle_pov = input_find_action(&input, "cycle_pov");
 
     GpuContext gpu{};
     if (!gpu_init(&gpu, "RTS Engine", settings, RTS_SHADERS_DIR)) {
@@ -286,57 +350,114 @@ int main() {
     };
     camera.snap_to(0.0, 0.0, 400.0, 0.0, 0.0, sample_h);
 
+    const std::string        replays_dir = content_dir + "/replays";
+    std::vector<std::string> replay_files;
+    std::string              scenario_status;
+    std::string              active_scenario_key;
+    uint32_t                 active_scenario_duration = 0;
+    int                      spectator_pov            = 0; // 0=All, 1=Team 1, 2=Team 2
+    std::string              save_status_text;
+    double                   save_status_timer        = 0.0;
+    double                   smoothed_fps             = 60.0;
+    double                   perf_ui_timer            = 0.0;
+
     std::vector<game::AirUnitView> air_units;
     std::vector<lockstep::Entity>  selected;
 
-    sync_lobby_ui(&renderer.ui, lobby, avail_maps, decks, sel_deck);
-    sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit, active_team, reveal_all_debug);
+    auto sync_match = [&]() {
+        sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit,
+                      active_team, reveal_all_debug, spectator_pov, save_status_text);
+    };
 
-    auto end_match = [&]() {
-        game::game_match_shutdown(&match);
+    auto refresh_replays = [&](const std::string& status = {}) {
+        replay_files    = replay_list_files(replays_dir);
+        scenario_status = status;
+        sync_scenarios_ui(&renderer.ui, replay_files, scenario_status);
+    };
+
+    auto apply_spectator_pov = [&](int pov) {
+        spectator_pov    = ((pov % 3) + 3) % 3;
+        reveal_all_debug = (spectator_pov == 0);
+        active_team      = (spectator_pov == 2) ? 1u : 0u;
+        selected.clear();
+        sync_match();
+    };
+
+    auto clear_terrain = [&]() {
         if (gpu.ctx) gpu.ctx->WaitForIdle();
         renderer_set_terrain(&renderer, nullptr);
-        terrain_map       = {};
-        has_terrain       = false;
+        terrain_map = {};
+        has_terrain = false;
+    };
+
+    auto load_match_terrain = [&](const std::string& map_name, double cam_dist,
+                                  double cam_ox, double cam_oz,
+                                  double* out_cx, double* out_cz) -> bool {
+        game::game_match_shutdown(&match);
+        clear_terrain();
+        has_terrain = assets_load_heightmap(&assets, &gpu, map_name, &terrain_map);
+        if (!has_terrain) return false;
+        renderer_set_terrain(&renderer, &terrain_map);
+
+        double cx = 0.0, cz = 0.0;
+        if (!terrain_map.insets.regions.empty()) {
+            const auto& r = terrain_map.insets.regions.back();
+            cx = r.world_min_x_m + r.world_width_m * 0.5;
+            cz = r.world_min_z_m + r.world_depth_m * 0.5;
+        }
+        camera.configure_world(terrain_map.header.world_width_m, terrain_map.header.world_depth_m);
+        camera.snap_to(cx + cam_ox, cz + cam_oz, cam_dist, 0.0, 0.0, sample_h);
+        if (out_cx) *out_cx = cx;
+        if (out_cz) *out_cz = cz;
+        return true;
+    };
+
+    auto finalize_match_start = [&]() {
         selected.clear();
         air_units.clear();
         armed_deploy_unit = -1;
-        active_team       = 0;
-        reveal_all_debug  = false;
-        prev_match_ready  = false;
-        sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit, active_team, reveal_all_debug);
+        save_status_text.clear();
+        save_status_timer = 0.0;
+        perf_ui_timer     = 1.0;
+        prev_match_ready  = match.sim.world.match_started;
+        ui_set_menu_open(&renderer.ui, false);
+        sync_match();
+    };
+
+    sync_lobby_ui(&renderer.ui, lobby, avail_maps, decks, sel_deck);
+    refresh_replays();
+    sync_match();
+
+    auto end_match = [&]() {
+        game::game_match_shutdown(&match);
+        clear_terrain();
+        selected.clear();
+        air_units.clear();
+        armed_deploy_unit        = -1;
+        active_team              = 0;
+        reveal_all_debug         = false;
+        spectator_pov            = 0;
+        active_scenario_key.clear();
+        active_scenario_duration = 0;
+        save_status_text.clear();
+        save_status_timer        = 0.0;
+        prev_match_ready         = false;
+        sync_match();
         ui_set_menu_open(&renderer.ui, true);
         ui_set_screen(&renderer.ui, 0);
     };
 
     auto begin_match = [&](const game::MatchLaunchInfo& info) {
-        game::game_match_shutdown(&match);
-        if (gpu.ctx) gpu.ctx->WaitForIdle();
-        renderer_set_terrain(&renderer, nullptr);
-        terrain_map = {};
-        has_terrain = assets_load_heightmap(&assets, &gpu, info.map_name, &terrain_map);
-        if (!has_terrain) {
+        if (!load_match_terrain(info.map_name, 450.0, 0.0, 0.0, nullptr, nullptr)) {
             lobby.status_text = "Failed to load map: " + info.map_name;
             sync_lobby_ui(&renderer.ui, lobby, avail_maps, decks, sel_deck);
             return;
         }
-        renderer_set_terrain(&renderer, &terrain_map);
-
-        double start_x = 0.0, start_z = 0.0;
-        if (!terrain_map.insets.regions.empty()) {
-            const auto& r = terrain_map.insets.regions.back();
-            start_x = r.world_min_x_m + r.world_width_m * 0.5;
-            start_z = r.world_min_z_m + r.world_depth_m * 0.5;
-        }
-        camera.configure_world(terrain_map.header.world_width_m, terrain_map.header.world_depth_m);
-        camera.snap_to(start_x, start_z, 450.0, 0.0, 0.0, sample_h);
 
         std::string err;
         if (!game::game_match_start(&match, info, &terrain_map, unit_mesh_ids, trim_id, &err)) {
             lobby.status_text = "Match start failed: " + err;
-            renderer_set_terrain(&renderer, nullptr);
-            terrain_map = {};
-            has_terrain = false;
+            clear_terrain();
             sync_lobby_ui(&renderer.ui, lobby, avail_maps, decks, sel_deck);
             return;
         }
@@ -349,12 +470,11 @@ int main() {
             }
         }
 
-        selected.clear();
-        air_units.clear();
-        armed_deploy_unit = -1;
-        active_team       = info.local_slot;
-        reveal_all_debug  = false;
-        prev_match_ready  = match.sim.world.match_started;
+        active_scenario_key.clear();
+        active_scenario_duration = 0;
+        spectator_pov            = 0;
+        active_team              = info.local_slot;
+        reveal_all_debug         = false;
 
         // Keep host lobby socket briefly open so remote clients finish receiving kMsgStart
         if (info.is_host && info.players.size() > 1) {
@@ -364,8 +484,130 @@ int main() {
             lobby_flush_timer = 0.0;
         }
 
-        ui_set_menu_open(&renderer.ui, false);
-        sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit, active_team, reveal_all_debug);
+        finalize_match_start();
+    };
+
+    auto begin_scenario = [&](uint16_t scenario_id) {
+        const game::ScenarioDef* sc = game::scenario_find(scenario_id);
+        if (!sc) {
+            refresh_replays("Scenario not found");
+            return;
+        }
+        const std::string map_name = (sc->map_name && sc->map_name[0]) ? sc->map_name : "moon_imbrium";
+        double cx = 0.0, cz = 0.0;
+        if (!load_match_terrain(map_name, sc->cam_dist, sc->cam_offset_x, sc->cam_offset_z, &cx, &cz)) {
+            refresh_replays("Failed to load map: " + map_name);
+            return;
+        }
+
+        std::string err;
+        if (!game::game_match_start_scenario(&match, *sc, cx, cz, &terrain_map, unit_mesh_ids, trim_id, &err)) {
+            clear_terrain();
+            refresh_replays("Scenario start failed: " + err);
+            return;
+        }
+
+        game::lobby_leave(&lobby);
+        lobby_flush_timer        = 0.0;
+        active_scenario_key      = sc->key ? sc->key : "scenario";
+        active_scenario_duration = sc->duration_ticks;
+        spectator_pov            = 0;
+        active_team              = 0;
+        reveal_all_debug         = true;
+        finalize_match_start();
+    };
+
+    auto begin_replay = [&](int replay_idx) {
+        if (replay_idx < 0 || static_cast<size_t>(replay_idx) >= replay_files.size()) {
+            refresh_replays("Invalid replay selection");
+            return;
+        }
+        const std::string path = replay_files[static_cast<size_t>(replay_idx)];
+        ReplayData rdata{};
+        if (!replay_load(path, &rdata)) {
+            refresh_replays("Failed to load replay: " + std::filesystem::path(path).filename().string());
+            return;
+        }
+
+        const std::string map_name = rdata.header.map_name[0] ? std::string(rdata.header.map_name) : "moon_imbrium";
+        if (!load_match_terrain(map_name, 2400.0, 0.0, 0.0, nullptr, nullptr)) {
+            refresh_replays("Failed to load map: " + map_name);
+            return;
+        }
+
+        std::string err;
+        if (!game::game_match_start_replay(&match, rdata, &terrain_map, unit_mesh_ids, trim_id, &err)) {
+            clear_terrain();
+            refresh_replays("Replay start failed: " + err);
+            return;
+        }
+
+        game::lobby_leave(&lobby);
+        lobby_flush_timer        = 0.0;
+        active_scenario_key.clear();
+        active_scenario_duration = 0;
+        spectator_pov            = 0;
+        active_team              = 0;
+        reveal_all_debug         = true;
+        finalize_match_start();
+    };
+
+    auto begin_spectator = [&](const std::string& host_ip, uint16_t port) {
+        std::string map_name = "moon_imbrium";
+        if (!lobby.map_name.empty()) {
+            map_name = lobby.map_name;
+        } else if (!avail_maps.empty()) {
+            bool has_default = std::find(avail_maps.begin(), avail_maps.end(), map_name) != avail_maps.end();
+            if (!has_default) map_name = avail_maps[0];
+        }
+
+        if (!load_match_terrain(map_name, 1200.0, 0.0, 0.0, nullptr, nullptr)) {
+            lobby.status_text = "Failed to load map: " + map_name;
+            sync_lobby_ui(&renderer.ui, lobby, avail_maps, decks, sel_deck);
+            return;
+        }
+
+        std::string err;
+        if (!game::game_match_start_spectator(&match, host_ip, port, map_name, &terrain_map,
+                                              unit_mesh_ids, trim_id, &err)) {
+            clear_terrain();
+            lobby.status_text = "Spectate failed: " + err;
+            sync_lobby_ui(&renderer.ui, lobby, avail_maps, decks, sel_deck);
+            return;
+        }
+
+        game::lobby_leave(&lobby);
+        lobby_flush_timer        = 0.0;
+        active_scenario_key.clear();
+        active_scenario_duration = 0;
+        spectator_pov            = 0;
+        active_team              = 0;
+        reveal_all_debug         = true;
+        finalize_match_start();
+    };
+
+    auto save_current_replay = [&]() {
+        if (!match.active || (match.mode != game::MatchMode::Play && match.mode != game::MatchMode::Scenario)) {
+            return;
+        }
+        std::error_code ec;
+        std::filesystem::create_directories(replays_dir, ec);
+
+        std::string stem = (match.mode == game::MatchMode::Scenario && !active_scenario_key.empty())
+            ? active_scenario_key
+            : (match.launch.map_name.empty() ? std::string("match") : match.launch.map_name);
+        std::string fname = stem + "_" + std::to_string(match.sim.world.current_tick) + ".replay";
+        std::string fpath = replays_dir + "/" + fname;
+
+        if (game::game_match_save_replay(&match, fpath)) {
+            save_status_text  = "Saved: " + fname;
+            save_status_timer = 4.0;
+            refresh_replays();
+        } else {
+            save_status_text  = "Save failed";
+            save_status_timer = 4.0;
+        }
+        sync_match();
     };
 
     ExtractedScene              scene{};
@@ -389,10 +631,21 @@ int main() {
 
     while (running) {
         uint64_t now_ns = SDL_GetTicksNS();
-        double   dt     = static_cast<double>(now_ns - prev_ns) * 1e-9;
-        if (dt > 0.1) dt = 0.1;
+        double   raw_dt = static_cast<double>(now_ns - prev_ns) * 1e-9;
+        double   dt     = std::min(raw_dt, 0.1);
         prev_ns = now_ns;
         uint64_t now_ms = SDL_GetTicks();
+        if (raw_dt > 1e-5) {
+            smoothed_fps = smoothed_fps * 0.9 + (1.0 / raw_dt) * 0.1;
+        }
+        if (save_status_timer > 0.0) {
+            save_status_timer -= raw_dt;
+            if (save_status_timer <= 0.0) {
+                save_status_timer = 0.0;
+                save_status_text.clear();
+                sync_match();
+            }
+        }
 
         input_begin_frame(&input, now_ms);
 
@@ -441,10 +694,12 @@ int main() {
             SDL_GetWindowSize(gpu.window, &win_w, &win_h);
 
             if (ev.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                const bool is_play      = (match.mode == game::MatchMode::Play);
+                const bool observer_all = (!is_play && reveal_all_debug);
                 if (ev.button.button == SDL_BUTTON_LEFT) {
                     mv_orbiting = false;
                     if (lmb_down && match.active && !model_viewer.active && !ui_block) {
-                        if (armed_deploy_unit >= 0 && !lmb_dragging) {
+                        if (is_play && armed_deploy_unit >= 0 && !lmb_dragging) {
                             double hx = 0.0, hy = 0.0, hz = 0.0;
                             if (camera.raycast_terrain(ev.button.x, ev.button.y, win_w, win_h,
                                                        h_min, h_max, sample_h, &hx, &hy, &hz)) {
@@ -455,7 +710,7 @@ int main() {
                                 cmd.z           = hz;
                                 sim_submit_cmd(&match.sim, lockstep::cmd_pack(game::kCmdSpawnUnit, cmd));
                             }
-                        } else if (armed_deploy_unit < 0) {
+                        } else if (!is_play || armed_deploy_unit < 0) {
                             bool shift = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
                             if (lmb_dragging) {
                                 float x0 = std::min(lmb_start_x, lmb_cur_x);
@@ -464,7 +719,7 @@ int main() {
                                 float y1 = std::max(lmb_start_y, lmb_cur_y);
                                 if (!shift) selected.clear();
                                 for (const auto& u : air_units) {
-                                    if (u.owner_slot != active_team) continue;
+                                    if (!observer_all && u.owner_slot != active_team) continue;
                                     float sx = 0.0f, sy = 0.0f;
                                     bool hit = false;
                                     if (project_world_to_window(camera, win_w, win_h, u.x, u.y, u.z, &sx, &sy)) {
@@ -483,7 +738,7 @@ int main() {
                                 lockstep::Entity best = lockstep::kInvalidEntity;
                                 float best_d2 = 34.0f * 34.0f;
                                 for (const auto& u : air_units) {
-                                    if (u.owner_slot != active_team) continue;
+                                    if (!observer_all && u.owner_slot != active_team) continue;
                                     float sx = 0.0f, sy = 0.0f;
                                     if (project_world_to_window(camera, win_w, win_h, u.x, u.y, u.z, &sx, &sy)) {
                                         float dx = sx - ev.button.x, dy = sy - ev.button.y;
@@ -521,10 +776,10 @@ int main() {
                     mv_panning = false;
                 }
                 if (ev.button.button == SDL_BUTTON_RIGHT) {
-                    if (rmb_down && !orbiting && match.active && !model_viewer.active && !ui_block) {
+                    if (is_play && rmb_down && !orbiting && match.active && !model_viewer.active && !ui_block) {
                         if (armed_deploy_unit >= 0) {
                             armed_deploy_unit = -1;
-                            sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit, active_team, reveal_all_debug);
+                            sync_match();
                         } else if (!selected.empty()) {
                             double hx = 0.0, hy = 0.0, hz = 0.0;
                             if (camera.raycast_terrain(ev.button.x, ev.button.y, win_w, win_h,
@@ -599,7 +854,8 @@ int main() {
                 if (lmb_down) {
                     lmb_cur_x = ev.motion.x;
                     lmb_cur_y = ev.motion.y;
-                    if (armed_deploy_unit < 0 && !lmb_dragging &&
+                    const bool can_drag = (match.mode != game::MatchMode::Play || armed_deploy_unit < 0);
+                    if (can_drag && !lmb_dragging &&
                         std::hypot(lmb_cur_x - lmb_start_x, lmb_cur_y - lmb_start_y) >= 5.0f) {
                         lmb_dragging = true;
                     }
@@ -718,6 +974,10 @@ int main() {
                         sync_lobby_ui(&renderer.ui, lobby, avail_maps, decks, sel_deck);
                         break;
                     }
+                    case UiMatchCmd::SpectateLive:
+                        avail_maps = assets_list_maps(&assets);
+                        begin_spectator(a.text2, static_cast<uint16_t>(a.index));
+                        break;
                     case UiMatchCmd::LeaveLobby:
                         game::lobby_leave(&lobby);
                         ui_set_screen(&renderer.ui, 4);
@@ -741,24 +1001,71 @@ int main() {
                         sync_lobby_ui(&renderer.ui, lobby, avail_maps, decks, sel_deck);
                         break;
                     case UiMatchCmd::ArmDeployUnit:
-                        armed_deploy_unit = (armed_deploy_unit == a.index) ? -1 : a.index;
-                        sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit, active_team, reveal_all_debug);
+                        if (match.active && match.mode == game::MatchMode::Play) {
+                            armed_deploy_unit = (armed_deploy_unit == a.index) ? -1 : a.index;
+                            sync_match();
+                        }
                         break;
                     case UiMatchCmd::ToggleTestTeam:
-                        if (match.active && match.launch.players.size() <= 1) {
+                        if (match.active && match.mode == game::MatchMode::Play && match.launch.players.size() <= 1) {
                             active_team = (active_team == 0) ? 1 : 0;
                             selected.clear();
-                            sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit, active_team, reveal_all_debug);
+                            sync_match();
                         }
                         break;
                     case UiMatchCmd::ToggleFogDebug:
-                        if (match.active && match.launch.players.size() <= 1) {
+                        if (match.active && match.mode == game::MatchMode::Play && match.launch.players.size() <= 1) {
                             reveal_all_debug = !reveal_all_debug;
-                            sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit, active_team, reveal_all_debug);
+                            sync_match();
                         }
                         break;
                     case UiMatchCmd::LeaveMatch:
                         end_match();
+                        break;
+                    case UiMatchCmd::RefreshReplays:
+                        refresh_replays();
+                        break;
+                    case UiMatchCmd::LaunchScenario:
+                        begin_scenario(static_cast<uint16_t>(a.index));
+                        break;
+                    case UiMatchCmd::WatchReplay:
+                        begin_replay(a.index);
+                        break;
+                    case UiMatchCmd::SaveReplay:
+                        save_current_replay();
+                        break;
+                    case UiMatchCmd::TogglePause:
+                        if (match.active && (match.mode == game::MatchMode::Replay || match.mode == game::MatchMode::Scenario)) {
+                            match.paused = !match.paused;
+                            sync_match();
+                        }
+                        break;
+                    case UiMatchCmd::SetSpeed:
+                        if (match.active && (match.mode == game::MatchMode::Replay || match.mode == game::MatchMode::Scenario) && a.index > 0) {
+                            match.playback_speed = static_cast<float>(a.index) / 100.0f;
+                            sync_match();
+                        }
+                        break;
+                    case UiMatchCmd::SeekReplay:
+                        if (match.active && match.mode == game::MatchMode::Replay) {
+                            lockstep::Tick target = 0;
+                            if (a.index < 0) {
+                                const uint32_t back = static_cast<uint32_t>(-a.index);
+                                const uint32_t cur  = match.sim.world.current_tick;
+                                target = (cur > back) ? (cur - back) : 0u;
+                            } else if (a.index > 0) {
+                                target = match.sim.world.current_tick + static_cast<uint32_t>(a.index);
+                            }
+                            game::game_match_seek_replay(&match, target);
+                            selected.clear();
+                            perf_ui_timer = 1.0;
+                            sync_match();
+                        }
+                        break;
+                    case UiMatchCmd::CyclePov:
+                        if (match.active && match.mode != game::MatchMode::Play) {
+                            apply_spectator_pov(spectator_pov + 1);
+                        }
                         break;
                     default:
                         break;
@@ -789,7 +1096,7 @@ int main() {
         if (input_pressed(&input, act_menu)) {
             if (match.active && !ui_is_menu_open(&renderer.ui) && armed_deploy_unit >= 0) {
                 armed_deploy_unit = -1;
-                sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit, active_team, reveal_all_debug);
+                sync_match();
             } else if (match.active || model_viewer.active) {
                 ui_set_menu_open(&renderer.ui, !ui_is_menu_open(&renderer.ui));
             }
@@ -799,7 +1106,14 @@ int main() {
             game::game_match_step(&match, dt);
             if (match.sim.world.match_started != prev_match_ready) {
                 prev_match_ready = match.sim.world.match_started;
-                sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit, active_team, reveal_all_debug);
+                sync_match();
+            }
+            if (match.mode != game::MatchMode::Play) {
+                perf_ui_timer += raw_dt;
+                if (perf_ui_timer >= 0.25) {
+                    perf_ui_timer = 0.0;
+                    ui_sync_match_perf(&renderer.ui, format_perf_text(match, smoothed_fps, active_scenario_duration));
+                }
             }
         }
 
@@ -810,6 +1124,9 @@ int main() {
             if (model_viewer.active) {
                 if (input_pressed(&input, act_reset)) model_viewer_frame(&model_viewer, &assets);
             } else if (match.active) {
+                const bool is_play      = (match.mode == game::MatchMode::Play);
+                const bool observer_all = (!is_play && reveal_all_debug);
+
                 double fwd   = (input_down(&input, act_fwd)   ? 1.0 : 0.0) - (input_down(&input, act_back) ? 1.0 : 0.0);
                 double right = (input_down(&input, act_right) ? 1.0 : 0.0) - (input_down(&input, act_left) ? 1.0 : 0.0);
                 camera.pan_keys(fwd, right, dt);
@@ -824,43 +1141,54 @@ int main() {
                 if (input_pressed(&input, act_sel_all)) {
                     selected.clear();
                     for (const auto& u : air_units) {
-                        if (u.owner_slot == active_team) selected.push_back(u.entity);
+                        if (observer_all || u.owner_slot == active_team) selected.push_back(u.entity);
                     }
                 }
-                if (input_pressed(&input, act_fog) && match.launch.players.size() <= 1) {
-                    reveal_all_debug = !reveal_all_debug;
-                    sync_match_ui(&renderer.ui, match, match_deck, armed_deploy_unit, active_team, reveal_all_debug);
-                }
-                if (input_pressed(&input, act_alt) && !selected.empty()) {
-                    AltitudeMode next_mode = AltitudeMode::Low;
-                    for (const auto& u : air_units) {
-                        if (u.entity == selected[0]) {
-                            next_mode = (u.altitude_mode == AltitudeMode::High)
-                                ? AltitudeMode::Low
-                                : AltitudeMode::High;
-                            break;
+                if (is_play) {
+                    if (input_pressed(&input, act_fog) && match.launch.players.size() <= 1) {
+                        reveal_all_debug = !reveal_all_debug;
+                        sync_match();
+                    }
+                    if (input_pressed(&input, act_alt) && !selected.empty()) {
+                        AltitudeMode next_mode = AltitudeMode::Low;
+                        for (const auto& u : air_units) {
+                            if (u.entity == selected[0]) {
+                                next_mode = (u.altitude_mode == AltitudeMode::High)
+                                    ? AltitudeMode::Low
+                                    : AltitudeMode::High;
+                                break;
+                            }
+                        }
+                        for (lockstep::Entity e : selected) {
+                            game::CmdAirAltitude cmd{};
+                            cmd.entity_raw    = e.raw;
+                            cmd.altitude_mode = static_cast<uint8_t>(next_mode);
+                            sim_submit_cmd(&match.sim, lockstep::cmd_pack(game::kCmdAirAltitude, cmd));
                         }
                     }
-                    for (lockstep::Entity e : selected) {
-                        game::CmdAirAltitude cmd{};
-                        cmd.entity_raw    = e.raw;
-                        cmd.altitude_mode = static_cast<uint8_t>(next_mode);
-                        sim_submit_cmd(&match.sim, lockstep::cmd_pack(game::kCmdAirAltitude, cmd));
-                    }
-                }
-                if (input_pressed(&input, act_radar) && !selected.empty()) {
-                    uint8_t next_on = 1;
-                    for (const auto& u : air_units) {
-                        if (u.entity == selected[0]) {
-                            next_on = u.active_radar_on ? 0u : 1u;
-                            break;
+                    if (input_pressed(&input, act_radar) && !selected.empty()) {
+                        uint8_t next_on = 1;
+                        for (const auto& u : air_units) {
+                            if (u.entity == selected[0]) {
+                                next_on = u.active_radar_on ? 0u : 1u;
+                                break;
+                            }
+                        }
+                        for (lockstep::Entity e : selected) {
+                            game::CmdToggleRadar cmd{};
+                            cmd.entity_raw = e.raw;
+                            cmd.enabled    = next_on;
+                            sim_submit_cmd(&match.sim, lockstep::cmd_pack(game::kCmdToggleRadar, cmd));
                         }
                     }
-                    for (lockstep::Entity e : selected) {
-                        game::CmdToggleRadar cmd{};
-                        cmd.entity_raw = e.raw;
-                        cmd.enabled    = next_on;
-                        sim_submit_cmd(&match.sim, lockstep::cmd_pack(game::kCmdToggleRadar, cmd));
+                } else {
+                    if (input_pressed(&input, act_pause) &&
+                        (match.mode == game::MatchMode::Replay || match.mode == game::MatchMode::Scenario)) {
+                        match.paused = !match.paused;
+                        sync_match();
+                    }
+                    if (input_pressed(&input, act_cycle_pov)) {
+                        apply_spectator_pov(spectator_pov + 1);
                     }
                 }
             }
@@ -886,6 +1214,8 @@ int main() {
             game::game_sim_filter_visible_scene(&match.sim, active_team, reveal_all_debug, &scene);
             game::game_sim_list_air_units(&match.sim, match.ctx.terrain, active_team, reveal_all_debug, &air_units);
 
+            const bool   is_play          = (match.mode == game::MatchMode::Play);
+            const bool   observer_all     = (!is_play && reveal_all_debug);
             const float  pulse            = 0.5f + 0.5f * std::sin(static_cast<float>(now_ms) * 0.008f);
             const bool   per_unit_cones   = (selected.size() <= 4);
             double       ens_sum_x        = 0.0;
@@ -898,14 +1228,15 @@ int main() {
                 &renderer, &gpu, &assets, settings, cam, scene, light_dir, has_terrain,
                 [&](LineBatch* lb) {
                     for (const auto& u : air_units) {
-                        const bool owned     = (u.owner_slot == active_team);
-                        const bool sel       = owned && is_selected(selected, u.entity);
-                        const bool high      = (u.altitude_mode == AltitudeMode::High);
-                        const bool live_id   = owned || (u.spotted && u.track_quality == TrackQuality::Identified);
-                        const bool live_det  = !owned && u.spotted && u.track_quality == TrackQuality::Detected;
-                        const bool live_rwr  = !owned && u.spotted && u.track_quality == TrackQuality::EmissionPing;
-                        const bool stale     = !owned && !u.spotted && u.track_quality != TrackQuality::None;
-                        const bool debug_hid = !owned && !u.spotted && u.track_quality == TrackQuality::None;
+                        const bool owned       = (u.owner_slot == active_team);
+                        const bool can_inspect = observer_all || owned;
+                        const bool sel         = can_inspect && is_selected(selected, u.entity);
+                        const bool high        = (u.altitude_mode == AltitudeMode::High);
+                        const bool live_id     = observer_all || owned || (u.spotted && u.track_quality == TrackQuality::Identified);
+                        const bool live_det    = !observer_all && !owned && u.spotted && u.track_quality == TrackQuality::Detected;
+                        const bool live_rwr    = !observer_all && !owned && u.spotted && u.track_quality == TrackQuality::EmissionPing;
+                        const bool stale       = !observer_all && !owned && !u.spotted && u.track_quality != TrackQuality::None;
+                        const bool debug_hid   = !observer_all && !owned && !u.spotted && u.track_quality == TrackQuality::None;
 
                         Diligent::float3 pos_rel{
                             static_cast<float>(u.x - camera.eye_x),
@@ -954,9 +1285,9 @@ int main() {
 
                         if (!live_id) continue;
 
-                        uint32_t hex_main = !owned ? 0xEF476F
-                            : high ? (sel ? 0xFFD166 : 0x4CC9F0)
-                                   : (sel ? 0x80FF72 : 0x2EC4B6);
+                        uint32_t hex_main = !owned
+                            ? (sel ? (high ? 0xFFD166 : 0x80FF72) : (high ? 0xEF476F : 0xF77F00))
+                            : (high ? (sel ? 0xFFD166 : 0x4CC9F0) : (sel ? 0x80FF72 : 0x2EC4B6));
                         Diligent::float4 col_main   = lines_color_hex(hex_main, sel ? 0.95f : 0.78f);
                         Diligent::float4 col_tether = lines_color_hex(hex_main, 0.45f);
 
@@ -966,7 +1297,7 @@ int main() {
                             lines_ring_3d(lb, gnd_rel, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f},
                                           11.5f, 1.2f, col_tether, col_tether);
                         }
-                        if (owned && u.active_radar_on) {
+                        if (can_inspect && u.active_radar_on) {
                             Diligent::float4 col_rad = lines_color_hex(0xFF9F1C, 0.65f + 0.25f * pulse);
                             lines_ring_3d(lb, pos_rel, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f},
                                           13.0f + 3.0f * pulse, 1.5f, col_rad, col_rad,
@@ -1028,7 +1359,8 @@ int main() {
                                           lines_color_hex(0xFF9F1C, 0.85f), lines_color_hex(0xFF9F1C, 0.35f));
                         }
 
-                        if (u.has_target && owned) {
+                        const bool show_order = is_play ? owned : sel;
+                        if (u.has_target && show_order) {
                             double ty = sample_h(u.target_x, u.target_z);
                             Diligent::float3 tgt_rel{
                                 static_cast<float>(u.target_x - camera.eye_x),
@@ -1057,7 +1389,7 @@ int main() {
                                 lines_poly_2d(lb, banner_dp, tri_r + 3.5f, 3, kTriUpRot,
                                               1.2f, 1.5f, col_main);
                             }
-                            if (owned && u.active_radar_on) {
+                            if (can_inspect && u.active_radar_on) {
                                 lines_ring_2d(lb, banner_dp, tri_r + 6.5f, 1.4f,
                                               lines_color_hex(0xFF9F1C, 0.85f), lines_color_hex(0xFF9F1C, 0.85f),
                                               0.0f, kLinesTau, true, 6.0f, 0.5f);
@@ -1070,7 +1402,7 @@ int main() {
                         const double cz = ens_sum_z / static_cast<double>(ens_count);
                         double spread_r = 0.0;
                         for (const auto& u : air_units) {
-                            if (u.owner_slot == active_team && is_selected(selected, u.entity)) {
+                            if ((observer_all || u.owner_slot == active_team) && is_selected(selected, u.entity)) {
                                 spread_r = std::max(spread_r, std::hypot(u.x - cx, u.z - cz));
                             }
                         }

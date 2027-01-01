@@ -9,12 +9,15 @@
             <h1>RTS Engine</h1>
             <div class="stack">
                 <button data-if="in_match" data-event-click="resume_game()">Resume</button>
+                <button data-if="in_match &amp;&amp; match_can_save" data-event-click="match_save_replay()">Save Replay</button>
                 <button data-if="in_match" data-event-click="leave_match()">Leave Match</button>
                 <button data-if="!in_match" data-event-click="open_play()">Play</button>
+                <button data-if="!in_match" data-event-click="open_scenarios()">Scenarios &amp; Replays</button>
                 <button data-if="!in_match" data-event-click="open_editor()">Editor</button>
                 <button data-event-click="open_settings()">Settings</button>
                 <button data-event-click="quit_game()">Quit</button>
             </div>
+            <div class="info" data-if="in_match &amp;&amp; match_status != ''">{{ match_status }}</div>
         </div>
 
         <div class="panel" data-if="screen == 1">
@@ -128,6 +131,7 @@
                 <div class="group">
                     <input type="text" class="text" data-value="play_host_ip"/>
                     <button data-event-click="play_join()">Join Lobby</button>
+                    <button class="compact" data-event-click="play_spectate()">Spectate</button>
                 </div>
             </div>
 
@@ -176,6 +180,33 @@
                 <button data-class-active="lobby_ready" data-event-click="lobby_toggle_ready()">{{ lobby_ready ? 'Ready' : 'Ready Up' }}</button>
             </div>
         </div>
+
+        <div class="panel" data-if="screen == 6">
+            <h1>Scenarios &amp; Replays</h1>
+
+            <h2>Scenarios</h2>
+            <div class="row compact-row" data-for="s : sc_scenarios">
+                <span>{{ s.name }}</span>
+                <button class="compact" data-event-click="sc_launch(s.idx)">Launch</button>
+            </div>
+
+            <div class="row">
+                <h2>Saved Replays</h2>
+                <button class="compact" data-event-click="sc_refresh_replays()">Refresh</button>
+            </div>
+            <div class="info" data-if="!sc_has_replays">No saved replays found</div>
+            <div class="row compact-row" data-for="r : sc_replays">
+                <span>{{ r.name }}</span>
+                <button class="compact" data-event-click="sc_watch_replay(r.idx)">Watch</button>
+            </div>
+
+            <div class="info" data-if="sc_status != ''">{{ sc_status }}</div>
+
+            <div class="row">
+                <span/>
+                <button data-event-click="open_main()">Back</button>
+            </div>
+        </div>
     </div>
 
     <div class="dock" data-if="!menu_open &amp;&amp; editor_active">
@@ -218,12 +249,28 @@
         </div>
     </div>
 
-    <div class="bar" data-if="!menu_open &amp;&amp; !editor_active &amp;&amp; in_match">
+    <div class="bar" data-if="!menu_open &amp;&amp; !editor_active &amp;&amp; in_match &amp;&amp; match_mode == 0">
         <span class="info" data-if="match_status != ''">{{ match_status }}</span>
         <button class="compact" data-for="u : match_units" data-class-active="u.in_deck" data-event-click="match_arm_unit(u.id)">{{ u.label }}</button>
         <button class="compact" data-if="match_armed_id >= 0" data-event-click="match_arm_unit(-1)">Cancel</button>
         <button class="compact" data-if="match_sandbox" data-class-active="match_team == 1" data-event-click="match_toggle_team()">{{ match_team == 0 ? 'Team: 1' : 'Team: 2' }}</button>
         <button class="compact" data-if="match_sandbox" data-class-active="match_reveal_all" data-event-click="match_toggle_fog()">{{ match_reveal_all ? 'Reveal: On' : 'Reveal: Off' }}</button>
+        <button class="compact" data-if="match_can_save" data-event-click="match_save_replay()">Save</button>
+    </div>
+
+    <div class="bar" data-if="!menu_open &amp;&amp; !editor_active &amp;&amp; in_match &amp;&amp; match_mode != 0">
+        <span class="info">{{ match_perf_text }}</span>
+        <button class="compact" data-if="match_mode == 2 || match_mode == 3" data-class-active="match_paused" data-event-click="match_toggle_pause()">{{ match_paused ? 'Play' : 'Pause' }}</button>
+        <button class="compact" data-if="match_mode == 2 || match_mode == 3" data-class-active="match_speed_x100 == 50" data-event-click="match_set_speed(50)">0.5x</button>
+        <button class="compact" data-if="match_mode == 2 || match_mode == 3" data-class-active="match_speed_x100 == 100" data-event-click="match_set_speed(100)">1x</button>
+        <button class="compact" data-if="match_mode == 2 || match_mode == 3" data-class-active="match_speed_x100 == 200" data-event-click="match_set_speed(200)">2x</button>
+        <button class="compact" data-if="match_mode == 2 || match_mode == 3" data-class-active="match_speed_x100 == 400" data-event-click="match_set_speed(400)">4x</button>
+        <button class="compact" data-if="match_mode == 2" data-event-click="match_seek_replay(0)">Rewind</button>
+        <button class="compact" data-if="match_mode == 2" data-event-click="match_seek_replay(-100)">-100t</button>
+        <button class="compact" data-if="match_mode == 2" data-event-click="match_seek_replay(100)">+100t</button>
+        <button class="compact" data-if="match_mode == 3 &amp;&amp; match_can_save" data-event-click="match_save_replay()">Save</button>
+        <button class="compact" data-class-active="match_pov != 0" data-event-click="match_cycle_pov()">{{ match_pov_label }}</button>
+        <span class="info" data-if="match_status != ''">{{ match_status }}</span>
     </div>
 </body>
 </rml>
