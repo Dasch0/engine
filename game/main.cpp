@@ -615,7 +615,11 @@ int main(int argc, char** argv) {
 
         const std::time_t now = std::time(nullptr);
         std::tm           tm_buf{};
+#ifdef _WIN32
+        localtime_s(&tm_buf, &now);
+#else
         localtime_r(&now, &tm_buf);
+#endif
         char ts[32];
         std::strftime(ts, sizeof(ts), "%Y%m%d_%H%M%S", &tm_buf);
         std::string fname = std::string(ts) + ".replay";

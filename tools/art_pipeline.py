@@ -21,10 +21,18 @@ TOOLS = os.path.join(ROOT, "tools")
 
 
 def find_bin(name):
-    for cfg in ("release", "debug"):
-        p = os.path.join(ROOT, "build", cfg, name)
-        if os.path.isfile(p) and os.access(p, os.X_OK):
-            return p
+    exe_names = (name + ".exe", name) if os.name == "nt" else (name,)
+    dirs = (
+        os.path.join(ROOT, "build", "release"),
+        os.path.join(ROOT, "build", "release", "Release"),
+        os.path.join(ROOT, "build", "debug"),
+        os.path.join(ROOT, "build", "debug", "Debug"),
+    )
+    for d in dirs:
+        for exe in exe_names:
+            p = os.path.join(d, exe)
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                return p
     found = shutil.which(name)
     if found:
         return found

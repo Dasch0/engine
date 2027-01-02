@@ -26,20 +26,23 @@ KAGUYA_NATIVE = 10800
 
 
 def load_bc4_lib(root):
-    candidates = [
-        os.path.join(root, "build", "release", "libbc4_enc.dylib"),
-        os.path.join(root, "build", "debug",   "libbc4_enc.dylib"),
-        os.path.join(root, "build", "release", "libbc4_enc.so"),
-        os.path.join(root, "build", "debug",   "libbc4_enc.so"),
-    ]
-    for p in candidates:
-        if os.path.isfile(p):
-            lib = ctypes.CDLL(p)
-            lib.encode_bc4_image.argtypes = [
-                ctypes.POINTER(ctypes.c_float), ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_uint8)
-            ]
-            return lib
-    sys.stderr.write("error: libbc4_enc not found; build with `cmake --build --preset release`\n")
+    names = ("libbc4_enc.dylib", "libbc4_enc.so", "bc4_enc.dll")
+    dirs = (
+        os.path.join(root, "build", "release"),
+        os.path.join(root, "build", "release", "Release"),
+        os.path.join(root, "build", "debug"),
+        os.path.join(root, "build", "debug", "Debug"),
+    )
+    for d in dirs:
+        for name in names:
+            p = os.path.join(d, name)
+            if os.path.isfile(p):
+                lib = ctypes.CDLL(p)
+                lib.encode_bc4_image.argtypes = [
+                    ctypes.POINTER(ctypes.c_float), ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_uint8)
+                ]
+                return lib
+    sys.stderr.write("error: bc4_enc library not found; build with `cmake --build --preset release`\n")
     sys.exit(1)
 
 

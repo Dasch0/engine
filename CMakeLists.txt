@@ -11,6 +11,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 include(FetchContent)
@@ -132,7 +133,11 @@ add_library(rts_engine STATIC
     engine/render/renderer.cpp
     ${rmlui_SOURCE_DIR}/Backends/RmlUi_Platform_SDL.cpp
 )
-set_source_files_properties(${rmlui_SOURCE_DIR}/Backends/RmlUi_Platform_SDL.cpp PROPERTIES COMPILE_OPTIONS "-w")
+if(MSVC)
+    set_source_files_properties(${rmlui_SOURCE_DIR}/Backends/RmlUi_Platform_SDL.cpp PROPERTIES COMPILE_OPTIONS "/w")
+else()
+    set_source_files_properties(${rmlui_SOURCE_DIR}/Backends/RmlUi_Platform_SDL.cpp PROPERTIES COMPILE_OPTIONS "-w")
+endif()
 
 target_include_directories(rts_engine
     PUBLIC
@@ -142,11 +147,17 @@ target_include_directories(rts_engine
         ${rmlui_SOURCE_DIR}/Backends
 )
 
+if(WIN32)
+    set(RTS_DILIGENT_VK_TARGET Diligent-GraphicsEngineVk-static)
+else()
+    set(RTS_DILIGENT_VK_TARGET Diligent-GraphicsEngineVk-shared)
+endif()
+
 target_link_libraries(rts_engine
     PUBLIC
         lockstep::lockstep
         SDL3::SDL3-static
-        Diligent-GraphicsEngineVk-shared
+        ${RTS_DILIGENT_VK_TARGET}
         Diligent-Common
         Diligent-GraphicsAccessories
         Diligent-GraphicsTools
@@ -159,6 +170,14 @@ target_compile_definitions(rts_engine
         RTS_CONTENT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/content"
         RMLUI_SDL_VERSION_MAJOR=3
 )
+
+if(WIN32)
+    target_compile_definitions(rts_engine PUBLIC
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        _CRT_SECURE_NO_WARNINGS
+    )
+endif()
 
 if(APPLE)
     target_link_libraries(rts_engine PUBLIC
@@ -185,6 +204,8 @@ target_include_directories(rts_game PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/game)
 target_link_libraries(rts_game PRIVATE rts_engine)
 if(APPLE)
     set_target_properties(rts_game PROPERTIES BUILD_RPATH "/opt/homebrew/lib;/usr/local/lib")
+elseif(WIN32)
+    target_link_libraries(rts_game PRIVATE ws2_32 iphlpapi)
 endif()
 
 # --- Artist & Map Tools ---
@@ -198,7 +219,11 @@ target_include_directories(cook_mesh PRIVATE
     ${meshoptimizer_SOURCE_DIR}/demo
 )
 target_link_libraries(cook_mesh PRIVATE meshoptimizer)
-set_source_files_properties(${ufbx_SOURCE_DIR}/ufbx.c PROPERTIES COMPILE_OPTIONS "-w")
+if(MSVC)
+    set_source_files_properties(${ufbx_SOURCE_DIR}/ufbx.c PROPERTIES COMPILE_OPTIONS "/w")
+else()
+    set_source_files_properties(${ufbx_SOURCE_DIR}/ufbx.c PROPERTIES COMPILE_OPTIONS "-w")
+endif()
 
 add_library(bc4_enc SHARED
     tools/bc4_enc.cpp
@@ -225,5 +250,12 @@ endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     foreach(t rts_engine rts_game cook_mesh bc4_enc cook_msdf run_scenario)
         target_compile_options(${t} PRIVATE -Wall -Wextra)
+    endforeach()
+elseif(MSVC)
+    foreach(t rts_engine rts_game cook_mesh bc4_enc cook_msdf run_scenario)
+        target_compile_options(${t} PRIVATE /utf-8 /Zc:__cplusplus /EHsc /MP)
+    endforeach()
+    foreach(t cook_mesh bc4_enc cook_msdf)
+        target_compile_definitions(${t} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     endforeach()
 endif()

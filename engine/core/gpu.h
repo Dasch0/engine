@@ -3,7 +3,9 @@
 #include "core/config.h"
 
 #include <SDL3/SDL.h>
+#ifdef __APPLE__
 #include <SDL3/SDL_metal.h>
+#endif
 
 #include "BasicMath.hpp"
 #include "DeviceContext.h"
@@ -20,7 +22,9 @@ namespace rts {
 
 struct GpuContext {
     SDL_Window*                                          window     = nullptr;
+#ifdef __APPLE__
     SDL_MetalView                                        metal_view = nullptr;
+#endif
     Diligent::RefCntAutoPtr<Diligent::IRenderDevice>     device;
     Diligent::RefCntAutoPtr<Diligent::IDeviceContext>    ctx;
     Diligent::RefCntAutoPtr<Diligent::ISwapChain>        swap_chain;

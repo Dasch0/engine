@@ -47,9 +47,15 @@ inline void encode_bc4_block(const float* src, int stride, uint8_t* dst) {
 
 } // namespace
 
+#ifdef _WIN32
+#define BC4_ENC_EXPORT __declspec(dllexport)
+#else
+#define BC4_ENC_EXPORT
+#endif
+
 extern "C" {
 
-void encode_bc4_image(const float* src, int width, int height, uint8_t* dst) {
+BC4_ENC_EXPORT void encode_bc4_image(const float* src, int width, int height, uint8_t* dst) {
     const int bx = width >> 2;
     const int by = height >> 2;
     for (int y = 0; y < by; ++y) {

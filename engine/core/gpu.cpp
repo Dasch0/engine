@@ -27,14 +27,28 @@ bool gpu_init(GpuContext* gpu, const char* title, const GraphicsSettings& settin
         return false;
     }
 
-    SDL_WindowFlags flags = SDL_WINDOW_METAL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#ifdef __APPLE__
+    flags |= SDL_WINDOW_METAL;
+#endif
     gpu->window = SDL_CreateWindow(title, static_cast<int>(settings.width), static_cast<int>(settings.height), flags);
     if (!gpu->window) return false;
 
     gpu_apply_display(gpu, settings.width, settings.height, settings.window_mode);
 
+#ifdef __APPLE__
     gpu->metal_view = SDL_Metal_CreateView(gpu->window);
     if (!gpu->metal_view) return false;
+    NativeWindow nw{gpu->metal_view};
+#elif defined(_WIN32)
+    void* hwnd = SDL_GetPointerProperty(
+        SDL_GetWindowProperties(gpu->window),
+        SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
+    if (!hwnd) return false;
+    NativeWindow nw{hwnd};
+#else
+#error "Unsupported platform for Vulkan swapchain NativeWindow"
+#endif
 
     int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(gpu->window, &pw, &ph);
@@ -54,7 +68,6 @@ bool gpu_init(GpuContext* gpu, const char* title, const GraphicsSettings& settin
     sc.Height            = gpu->fb_h;
     sc.ColorBufferFormat = TEX_FORMAT_BGRA8_UNORM_SRGB;
     sc.DepthBufferFormat = TEX_FORMAT_UNKNOWN;
-    NativeWindow nw{gpu->metal_view};
     factory->CreateSwapChainVk(gpu->device, gpu->ctx, sc, nw, &gpu->swap_chain);
     if (!gpu->swap_chain) return false;
 
@@ -69,7 +82,9 @@ void gpu_shutdown(GpuContext* gpu) {
     gpu->swap_chain.Release();
     gpu->ctx.Release();
     gpu->device.Release();
+#ifdef __APPLE__
     if (gpu->metal_view) { SDL_Metal_DestroyView(gpu->metal_view); gpu->metal_view = nullptr; }
+#endif
     if (gpu->window)     { SDL_DestroyWindow(gpu->window); gpu->window = nullptr; }
     SDL_Quit();
 }

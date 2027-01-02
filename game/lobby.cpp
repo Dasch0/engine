@@ -1,12 +1,19 @@
 #include "lobby.h"
 
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
+#else
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <vector>
 
 namespace game {
 
@@ -183,6 +190,35 @@ void client_send_ready(LobbySession* lobby) {
 }
 
 std::string detect_local_ipv4() {
+#ifdef _WIN32
+    ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    ULONG size  = 16384;
+    std::vector<uint8_t> storage(size);
+    ULONG ret = GetAdaptersAddresses(AF_INET, flags, nullptr,
+                                     reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data()), &size);
+    if (ret == ERROR_BUFFER_OVERFLOW) {
+        storage.resize(size);
+        ret = GetAdaptersAddresses(AF_INET, flags, nullptr,
+                                   reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data()), &size);
+    }
+    if (ret != NO_ERROR) return {};
+
+    std::string best;
+    for (auto* a = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data()); a; a = a->Next) {
+        if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
+        for (auto* u = a->FirstUnicastAddress; u; u = u->Next) {
+            if (!u->Address.lpSockaddr || u->Address.lpSockaddr->sa_family != AF_INET) continue;
+            char buf[INET_ADDRSTRLEN] = {};
+            auto* sin = reinterpret_cast<struct sockaddr_in*>(u->Address.lpSockaddr);
+            if (!InetNtopA(AF_INET, &sin->sin_addr, buf, sizeof(buf))) continue;
+            std::string ip = buf;
+            if (ip.rfind("169.254.", 0) == 0) continue;
+            best = ip;
+            if (a->IfType == IF_TYPE_ETHERNET_CSMACD || a->IfType == IF_TYPE_IEEE80211) return best;
+        }
+    }
+    return best;
+#else
     struct ifaddrs* addrs = nullptr;
     if (getifaddrs(&addrs) != 0 || !addrs) return {};
     std::string best;
@@ -199,6 +235,7 @@ std::string detect_local_ipv4() {
     }
     freeifaddrs(addrs);
     return best;
+#endif
 }
 
 } // namespace
