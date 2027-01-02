@@ -72,6 +72,7 @@ set(DILIGENT_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(DILIGENT_BUILD_SAMPLES OFF CACHE BOOL "" FORCE)
 set(DILIGENT_INSTALL_CORE OFF CACHE BOOL "" FORCE)
 set(DILIGENT_NO_FORMAT_VALIDATION ON CACHE BOOL "" FORCE)
+set(DILIGENT_MSVC_RELEASE_COMPILE_OPTIONS "/GL" CACHE STRING "" FORCE)
 FetchContent_Declare(
     DiligentCore
     GIT_REPOSITORY https://github.com/DiligentGraphics/DiligentCore.git
@@ -112,6 +113,14 @@ if(APPLE AND EXISTS "/opt/homebrew/include/vulkan/vulkan.h")
 endif()
 
 FetchContent_MakeAvailable(ufbx stb miniaudio meshoptimizer SDL3 DiligentCore freetype)
+if(TARGET Diligent-BuildSettings)
+    get_target_property(_diligent_opts Diligent-BuildSettings INTERFACE_COMPILE_OPTIONS)
+    if(_diligent_opts)
+        string(REPLACE ";-mavx2" "" _diligent_opts "${_diligent_opts}")
+        string(REPLACE "-mavx2" "" _diligent_opts "${_diligent_opts}")
+        set_target_properties(Diligent-BuildSettings PROPERTIES INTERFACE_COMPILE_OPTIONS "${_diligent_opts}")
+    endif()
+endif()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     # DiligentCore v2.5.6 bundles glslang headers that omit <cstdint> under GCC 13+
     foreach(t SPIRV glslang MachineIndependent)
