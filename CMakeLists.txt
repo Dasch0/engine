@@ -31,6 +31,14 @@ FetchContent_Declare(
     GIT_SHALLOW    TRUE
 )
 
+FetchContent_Declare(
+    miniaudio
+    GIT_REPOSITORY https://github.com/mackron/miniaudio.git
+    GIT_TAG        0.11.22
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  _none
+)
+
 set(MESHOPT_BUILD_DEMO OFF CACHE BOOL "" FORCE)
 set(MESHOPT_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
@@ -103,7 +111,7 @@ if(APPLE AND EXISTS "/opt/homebrew/include/vulkan/vulkan.h")
     set(Vulkan_LIBRARY "/opt/homebrew/lib/libvulkan.dylib" CACHE FILEPATH "" FORCE)
 endif()
 
-FetchContent_MakeAvailable(ufbx stb meshoptimizer SDL3 DiligentCore freetype)
+FetchContent_MakeAvailable(ufbx stb miniaudio meshoptimizer SDL3 DiligentCore freetype)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     # DiligentCore v2.5.6 bundles glslang headers that omit <cstdint> under GCC 13+
     foreach(t SPIRV glslang MachineIndependent)
@@ -122,6 +130,8 @@ add_subdirectory(engine/lockstep)
 
 # --- Engine Static Library ---
 add_library(rts_engine STATIC
+    engine/audio/miniaudio_impl.c
+    engine/audio/audio.cpp
     engine/core/config.cpp
     engine/core/gpu.cpp
     engine/core/input.cpp
@@ -142,9 +152,17 @@ add_library(rts_engine STATIC
     ${rmlui_SOURCE_DIR}/Backends/RmlUi_Platform_SDL.cpp
 )
 if(MSVC)
-    set_source_files_properties(${rmlui_SOURCE_DIR}/Backends/RmlUi_Platform_SDL.cpp PROPERTIES COMPILE_OPTIONS "/w")
+    set_source_files_properties(
+        engine/audio/miniaudio_impl.c
+        ${rmlui_SOURCE_DIR}/Backends/RmlUi_Platform_SDL.cpp
+        PROPERTIES COMPILE_OPTIONS "/w"
+    )
 else()
-    set_source_files_properties(${rmlui_SOURCE_DIR}/Backends/RmlUi_Platform_SDL.cpp PROPERTIES COMPILE_OPTIONS "-w")
+    set_source_files_properties(
+        engine/audio/miniaudio_impl.c
+        ${rmlui_SOURCE_DIR}/Backends/RmlUi_Platform_SDL.cpp
+        PROPERTIES COMPILE_OPTIONS "-w"
+    )
 endif()
 
 target_include_directories(rts_engine
@@ -152,6 +170,8 @@ target_include_directories(rts_engine
         ${CMAKE_CURRENT_SOURCE_DIR}/engine
         ${stb_SOURCE_DIR}
         ${rmlui_SOURCE_DIR}/Backends
+    PRIVATE
+        ${miniaudio_SOURCE_DIR}
 )
 if(Vulkan_INCLUDE_DIR)
     target_include_directories(rts_engine PUBLIC ${Vulkan_INCLUDE_DIR})
@@ -199,6 +219,9 @@ if(APPLE)
     if(VULKAN_LIB)
         target_link_libraries(rts_engine PUBLIC ${VULKAN_LIB})
     endif()
+elseif(UNIX)
+    find_package(Threads REQUIRED)
+    target_link_libraries(rts_engine PUBLIC Threads::Threads ${CMAKE_DL_LIBS} m)
 endif()
 
 # --- Game Executable ---

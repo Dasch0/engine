@@ -1,4 +1,5 @@
 #include "assets/asset_loader.h"
+#include "core/config.h"
 #include "game_sim.h"
 #include "scenario.h"
 #include "sim/sensors.h"
@@ -45,16 +46,16 @@ bool step_scenario_tick(game::MatchSession* match) {
     return match->sim.world.current_tick > before;
 }
 
-void profile_scenario(const game::ScenarioDef& sc, const RunOpts& opts) {
+bool profile_scenario(const game::ScenarioDef& sc, const RunOpts& opts) {
     rts::AssetStore assets{};
-    rts::assets_init(&assets, RTS_CONTENT_DIR);
+    rts::assets_init(&assets, rts::resolve_runtime_dir("content", RTS_CONTENT_DIR));
 
     const std::string map_name = (sc.map_name && sc.map_name[0]) ? sc.map_name : "moon_imbrium";
     rts::HeightMapAsset terrain{};
     const auto t_load = Clock::now();
     if (!rts::assets_load_heightmap(&assets, nullptr, map_name, &terrain)) {
         std::fprintf(stderr, "[%s] failed to load map '%s'\n", sc.key, map_name.c_str());
-        return;
+        return false;
     }
     const double load_ms = std::chrono::duration<double, std::milli>(Clock::now() - t_load).count();
 
@@ -71,7 +72,7 @@ void profile_scenario(const game::ScenarioDef& sc, const RunOpts& opts) {
     const auto t_start = Clock::now();
     if (!game::game_match_start_scenario(&match, sc, cx, cz, &terrain, meshes, 0, &err)) {
         std::fprintf(stderr, "[%s] start failed: %s\n", sc.key, err.c_str());
-        return;
+        return false;
     }
     const double start_ms = std::chrono::duration<double, std::milli>(Clock::now() - t_start).count();
     match.ctx.sensor_stagger_ticks = std::max<uint32_t>(1u, opts.stagger_ticks);
@@ -185,6 +186,7 @@ void profile_scenario(const game::ScenarioDef& sc, const RunOpts& opts) {
     }
 
     game::game_match_shutdown(&match);
+    return true;
 }
 
 } // namespace
@@ -258,8 +260,9 @@ int main(int argc, char** argv) {
     std::printf(
         "---------------+------+-----------------+--------+-------+-------+--------+------+-------+--------+-------+-------+-------+---------+-------------------\n");
 
+    bool ok = true;
     for (const game::ScenarioDef* sc : to_run) {
-        profile_scenario(*sc, opts);
+        ok = profile_scenario(*sc, opts) && ok;
     }
-    return 0;
+    return ok ? 0 : 1;
 }

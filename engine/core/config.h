@@ -65,4 +65,6 @@ uint32_t shadow_vsm_virtual_pages(ShadowQuality q);
 bool settings_load(const std::string& path, GraphicsSettings* out);
 bool settings_save(const std::string& path, const GraphicsSettings& s);
 
+std::string resolve_runtime_dir(const char* subdir, const char* fallback);
+
 } // namespace rts

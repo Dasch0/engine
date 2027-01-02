@@ -70,6 +70,7 @@
 
 ## Content Layout
 
+- `content/audio/`: sound files (`.wav`, `.mp3`, `.flac`) played via `audio_play_file`
 - `content/config/actions.tpl`: action hotkey template (`key ; label ; category ; primary | alt`)
 - `content/config/controls.cfg`: user hotkey overrides
 - `content/config/settings.cfg`: persisted graphics settings

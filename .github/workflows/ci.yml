@@ -3,12 +3,18 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      package:
+        description: "Package release archives (fetches Git LFS assets)"
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   build-linux:
@@ -17,7 +23,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          lfs: false
+          lfs: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.package) }}
 
       - name: Install system dependencies
         run: |
@@ -47,13 +53,33 @@ jobs:
       - name: Smoke test CLI
         run: ./build/release/run_scenario --list
 
+      - name: Package release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.package)
+        run: |
+          stage="${{ runner.temp }}/pkg/rts-engine-linux-x64"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          cp build/release/rts_game build/release/run_scenario "$stage/"
+          cp -r shaders content "$stage/"
+          rm -rf "$stage/content/models/raw" "$stage/content/icons/raw"
+          (cd "${{ runner.temp }}" && ./pkg/rts-engine-linux-x64/run_scenario --warmup 1 --ticks 2 500_helis)
+          tar -czf "${{ runner.temp }}/rts-engine-linux-x64.tar.gz" -C "${{ runner.temp }}/pkg" rts-engine-linux-x64
+
+      - name: Upload release archive
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.package)
+        uses: actions/upload-artifact@v4
+        with:
+          name: rts-engine-linux-x64
+          path: ${{ runner.temp }}/rts-engine-linux-x64.tar.gz
+          if-no-files-found: error
+
   build-windows:
     runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          lfs: false
+          lfs: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.package) }}
 
       - name: Setup MSVC
         uses: ilammy/msvc-dev-cmd@v1
@@ -97,3 +123,63 @@ jobs:
       - name: Smoke test CLI
         shell: pwsh
         run: .\build\release\run_scenario.exe --list
+
+      - name: Package release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.package)
+        shell: pwsh
+        run: |
+          $pkgRoot = Join-Path $env:RUNNER_TEMP "pkg"
+          $stage = Join-Path $pkgRoot "rts-engine-windows-x64"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item build\release\rts_game.exe, build\release\run_scenario.exe $stage
+          Get-ChildItem build\release\*.dll | Where-Object { $_.Name -ne "bc4_enc.dll" } | Copy-Item -Destination $stage
+          Copy-Item -Recurse shaders, content $stage
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue `
+            (Join-Path $stage "content\models\raw"), `
+            (Join-Path $stage "content\icons\raw")
+          Push-Location $env:RUNNER_TEMP
+          try {
+            & (Join-Path $stage "run_scenario.exe") --warmup 1 --ticks 2 500_helis
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+          $archive = Join-Path $env:RUNNER_TEMP "rts-engine-windows-x64.zip"
+          tar.exe -a -cf $archive -C $pkgRoot rts-engine-windows-x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload release archive
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.package)
+        uses: actions/upload-artifact@v4
+        with:
+          name: rts-engine-windows-x64
+          path: ${{ runner.temp }}\rts-engine-windows-x64.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -lh dist/
+          if gh release view "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" dist/* --clobber -R "${GITHUB_REPOSITORY}"
+          else
+            gh release create "${GITHUB_REF_NAME}" dist/* \
+              -R "${GITHUB_REPOSITORY}" \
+              --title "${GITHUB_REF_NAME}" \
+              --generate-notes
+          fi

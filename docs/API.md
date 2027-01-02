@@ -1,5 +1,14 @@
 # API
 
+## audio/audio.h
+
+- `AudioSystem`: `{ impl, content_root, active }`
+- `audio_init(AudioSystem*, const std::string& content_root) -> bool`: initializes `miniaudio` engine; returns false without aborting if no output device is available
+- `audio_shutdown(AudioSystem*) -> void`: stops active voices and shuts down `miniaudio`
+- `audio_set_master_volume(AudioSystem*, float volume) -> void`: sets master output gain (`>= 0`)
+- `audio_play_file(AudioSystem*, const std::string& name_or_path, float volume = 1.0f) -> bool`: plays a 2D sound file (`.wav`/`.mp3`/`.flac`) from `content/audio/<name>` or an explicit path
+- `audio_stop_all(AudioSystem*) -> void`: stops and releases all currently playing voices
+
 ## core/config.h
 
 - `WindowMode`: `Windowed`, `Borderless`, `Fullscreen`

@@ -1,4 +1,5 @@
 #include "assets/asset_loader.h"
+#include "audio/audio.h"
 #include "core/camera.h"
 #include "core/config.h"
 #include "core/gpu.h"
@@ -284,7 +285,8 @@ int main(int argc, char** argv) {
         }
     }
 
-    const std::string content_dir   = RTS_CONTENT_DIR;
+    const std::string content_dir   = resolve_runtime_dir("content", RTS_CONTENT_DIR);
+    const std::string shaders_dir   = resolve_runtime_dir("shaders", RTS_SHADERS_DIR);
     const std::string settings_path = content_dir + "/config/settings.cfg";
     const std::string actions_tpl   = content_dir + "/config/actions.tpl";
     const std::string controls_path = content_dir + "/config/controls.cfg";
@@ -313,13 +315,16 @@ int main(int argc, char** argv) {
     const ActionId act_cycle_pov = input_find_action(&input, "cycle_pov");
 
     GpuContext gpu{};
-    if (!gpu_init(&gpu, "RTS Engine", settings, RTS_SHADERS_DIR)) {
+    if (!gpu_init(&gpu, "RTS Engine", settings, shaders_dir.c_str())) {
         std::fprintf(stderr, "gpu_init failed\n");
         return 1;
     }
 
     AssetStore assets{};
     assets_init(&assets, content_dir);
+
+    AudioSystem audio{};
+    audio_init(&audio, content_dir);
 
     uint32_t trim_id = assets_load_trimsheet(&assets, &gpu, "default");
     std::vector<uint32_t> unit_mesh_ids;
@@ -331,6 +336,7 @@ int main(int argc, char** argv) {
     Renderer renderer{};
     if (!renderer_init(&renderer, &gpu, &settings, &input, content_dir)) {
         std::fprintf(stderr, "renderer_init failed\n");
+        audio_shutdown(&audio);
         assets_shutdown(&assets);
         gpu_shutdown(&gpu);
         return 1;
@@ -1602,6 +1608,7 @@ int main(int argc, char** argv) {
     game::lobby_leave(&lobby);
     game::game_match_shutdown(&match);
     renderer_shutdown(&renderer);
+    audio_shutdown(&audio);
     assets_shutdown(&assets);
     gpu_shutdown(&gpu);
     return 0;
