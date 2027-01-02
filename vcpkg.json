@@ -1,0 +1,7 @@
+{
+  "name": "rts-engine",
+  "version": "0.1.0",
+  "dependencies": [
+    "protobuf"
+  ]
+}
