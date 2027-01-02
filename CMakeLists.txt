@@ -151,9 +151,11 @@ target_include_directories(rts_engine
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/engine
         ${stb_SOURCE_DIR}
-        ${Vulkan_INCLUDE_DIR}
         ${rmlui_SOURCE_DIR}/Backends
 )
+if(Vulkan_INCLUDE_DIR)
+    target_include_directories(rts_engine PUBLIC ${Vulkan_INCLUDE_DIR})
+endif()
 
 if(APPLE)
     set(RTS_DILIGENT_VK_TARGET Diligent-GraphicsEngineVk-shared)

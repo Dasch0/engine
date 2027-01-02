@@ -66,8 +66,9 @@ jobs:
           choco install -y --no-progress ninja
           ninja --version
 
-      - name: Cache vcpkg binary archive
-        uses: actions/cache@v4
+      - name: Restore vcpkg binary archive
+        id: vcpkg-cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}\vcpkg-bincache
           key: vcpkg-win-x64-${{ hashFiles('vcpkg.json') }}
@@ -81,6 +82,13 @@ jobs:
           cmake -S . -B build/release -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+
+      - name: Save vcpkg binary archive
+        if: always() && steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}\vcpkg-bincache
+          key: vcpkg-win-x64-${{ hashFiles('vcpkg.json') }}
 
       - name: Build
         shell: pwsh
