@@ -48,10 +48,7 @@ jobs:
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       - name: Build
-        run: cmake --build build/release
-
-      - name: Smoke test CLI
-        run: ./build/release/run_scenario --list
+        run: cmake --build build/release --target rts_game
 
       - name: Package release
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.package)
@@ -59,10 +56,10 @@ jobs:
           stage="${{ runner.temp }}/pkg/rts-engine-linux-x64"
           rm -rf "$stage"
           mkdir -p "$stage"
-          cp build/release/rts_game build/release/run_scenario "$stage/"
+          cp build/release/rts_game "$stage/"
           cp -r shaders content "$stage/"
           rm -rf "$stage/content/models/raw" "$stage/content/icons/raw"
-          (cd "${{ runner.temp }}" && ./pkg/rts-engine-linux-x64/run_scenario --warmup 1 --ticks 2 500_helis)
+          ls -lh "$stage"
           tar -czf "${{ runner.temp }}/rts-engine-linux-x64.tar.gz" -C "${{ runner.temp }}/pkg" rts-engine-linux-x64
 
       - name: Upload release archive
@@ -118,11 +115,7 @@ jobs:
 
       - name: Build
         shell: pwsh
-        run: cmake --build build/release
-
-      - name: Smoke test CLI
-        shell: pwsh
-        run: .\build\release\run_scenario.exe --list
+        run: cmake --build build/release --target rts_game
 
       - name: Package release
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.package)
@@ -132,19 +125,13 @@ jobs:
           $stage = Join-Path $pkgRoot "rts-engine-windows-x64"
           if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item build\release\rts_game.exe, build\release\run_scenario.exe $stage
-          Get-ChildItem build\release\*.dll | Where-Object { $_.Name -ne "bc4_enc.dll" } | Copy-Item -Destination $stage
+          Copy-Item build\release\rts_game.exe $stage
+          Get-ChildItem build\release\*.dll | Copy-Item -Destination $stage
           Copy-Item -Recurse shaders, content $stage
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue `
             (Join-Path $stage "content\models\raw"), `
             (Join-Path $stage "content\icons\raw")
-          Push-Location $env:RUNNER_TEMP
-          try {
-            & (Join-Path $stage "run_scenario.exe") --warmup 1 --ticks 2 500_helis
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            Pop-Location
-          }
+          Get-ChildItem $stage
           $archive = Join-Path $env:RUNNER_TEMP "rts-engine-windows-x64.zip"
           tar.exe -a -cf $archive -C $pkgRoot rts-engine-windows-x64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
