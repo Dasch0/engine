@@ -46,6 +46,12 @@ bool gpu_init(GpuContext* gpu, const char* title, const GraphicsSettings& settin
         SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
     if (!hwnd) return false;
     NativeWindow nw{hwnd};
+#elif defined(__linux__)
+    SDL_PropertiesID props = SDL_GetWindowProperties(gpu->window);
+    NativeWindow nw{};
+    nw.WindowId = static_cast<Uint32>(SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0));
+    nw.pDisplay = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr);
+    if (!nw.WindowId || !nw.pDisplay) return false;
 #else
 #error "Unsupported platform for Vulkan swapchain NativeWindow"
 #endif

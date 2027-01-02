@@ -147,10 +147,10 @@ target_include_directories(rts_engine
         ${rmlui_SOURCE_DIR}/Backends
 )
 
-if(WIN32)
-    set(RTS_DILIGENT_VK_TARGET Diligent-GraphicsEngineVk-static)
-else()
+if(APPLE)
     set(RTS_DILIGENT_VK_TARGET Diligent-GraphicsEngineVk-shared)
+else()
+    set(RTS_DILIGENT_VK_TARGET Diligent-GraphicsEngineVk-static)
 endif()
 
 target_link_libraries(rts_engine
