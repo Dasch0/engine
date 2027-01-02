@@ -62,7 +62,9 @@ jobs:
 
       - name: Install Ninja
         shell: pwsh
-        run: python -m pip install --quiet ninja
+        run: |
+          choco install -y --no-progress ninja
+          ninja --version
 
       - name: Cache vcpkg binary archive
         uses: actions/cache@v4
